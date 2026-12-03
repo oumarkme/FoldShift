@@ -8,15 +8,24 @@
 
 **See what a variant does to a predicted protein structure.** Version 0.8.2 · MIT license · Status: stable for daily use, Windows exe tested; macOS build and native window not tested yet.
 
+[![Download for Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0072B2?style=for-the-badge)](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_windows_x64.exe)
+[![Download for macOS Apple Silicon](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-0072B2?style=for-the-badge)](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_macos_arm64)
+
 FoldShift compares two predicted structures of the same protein, a reference and a case (for example a patient variant). It lines them up, measures how far each residue moved, and draws four figures ready for a paper (88 mm wide, 300 dpi JPEG). It also prepares the reference and case protein sequences you paste into AlphaFold Server. It never predicts structures itself.
 
-It is for clinical geneticists and biologists who need a quick answer without installing Python, PyMOL, or ChimeraX. It is one small program with a browser page: no installation, no account, no command line.
+FoldShift is for clinical geneticists and biologists who need a quick answer without installing Python, PyMOL, or ChimeraX. The program is a single file of about 3 MB with a browser page: no installation, no account, no command line.
 
 ## Get started
 
-1. **Download** the latest version: [Windows x64](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_windows_x64.exe) or [macOS Apple Silicon](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_macos_arm64). No other software is needed. Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/releases). For other computers, [build it yourself](docs/BUILD.md). On macOS, first allow the file to run (not tested yet): in Terminal, `cd ~/Downloads && chmod +x FoldShift_macos_arm64 && xattr -d com.apple.quarantine FoldShift_macos_arm64`.
+1. **Download** the latest version with a button above. No other software is needed. Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/releases); for other computers, [build it yourself](docs/BUILD.md).
+
+   macOS only: allow the file to run first, by typing this in Terminal (not tested yet):
+
+       cd ~/Downloads && chmod +x FoldShift_macos_arm64 && xattr -d com.apple.quarantine FoldShift_macos_arm64
 2. **Double-click it.** Your browser opens the FoldShift page. Windows SmartScreen or macOS Gatekeeper may warn on first start because the program is unsigned; choose "Run anyway".
-3. **Try the built-in example:** on the **Sequences** tab, type nothing and press **Get sequences**; on the **Compare** tab, choose no file and press **Compare**. It compares human BSCL2 (NM_001122955.4) with its variant c.974dupG, p.(Ile326HisfsTer12): a frameshift that replaces residues 326-462 by 11 new ones. Over the 335 paired residues, RMSD is 17.29 Å and 36% of residues moved over 2 Å, but the reference's own models already differ by up to 12.50 Å and 83%, because large parts are predicted with low confidence. Your own files go in the two boxes.
+3. **Try the built-in example.** On the **Sequences** tab, type nothing and press **Get sequences**. On the **Compare** tab, choose no file and press **Compare**. Your own files go in the two boxes.
+
+   The example compares human BSCL2 (NM_001122955.4) with its variant c.974dupG, p.(Ile326HisfsTer12), a frameshift that replaces residues 326-462 with 11 new ones. Over the 335 paired residues, the root-mean-square deviation (RMSD) is 17.29 Å and 36% of residues moved more than 2 Å. Read these with care: the reference's own models already differ by up to 12.50 Å and 83%, because large parts are predicted with low confidence.
 4. **Close the browser tab** to quit. Your comparison history is deleted when the program closes.
 
 ## The four steps
@@ -27,7 +36,9 @@ The page has four tabs. Work from left to right. **Reset all** (top right) delet
 
 ![Sequences tab: transcript ID and the variants of the case](docs/img/foldshift_1_sequences.png)
 
-- Enter an NCBI RefSeq transcript (`NM_000558.5`) or an Ensembl transcript (`ENST00000320868.9`); other kinds of ID, including gene symbols, are not looked up. A variant pasted with the ID (`NM_000558.5:c.179G>A`) is read too. Only what NCBI and Ensembl provide now is looked up (Ensembl: the current version only). An ID with a version gets exactly that version, or an error; if a transcript cannot be looked up, the page says why and asks you to paste the sequence. You can paste a DNA or protein sequence instead.
+- Enter an NCBI RefSeq transcript (`NM_000558.5`) or an Ensembl transcript (`ENST00000320868.9`). Other kinds of ID, including gene symbols, are not looked up. A variant pasted with the ID (`NM_000558.5:c.179G>A`) is read too.
+- Only what NCBI and Ensembl provide now is looked up (Ensembl: the current version only). An ID with a version gets exactly that version, or an error.
+- If a transcript cannot be looked up, the page says why and asks you to paste the sequence. You can also paste a DNA or protein sequence from the start.
 - Enter the case variants: `c.179G>A`, `c.1A>G`, or `p.Val56_Lys62del`.
 - Copy the reference and case proteins into AlphaFold Server and run them as two jobs. Download both result zips and do not unzip them.
 - Not supported yet: intron or untranslated region (UTR) positions, protein frameshifts, gene symbols, and mitochondrial genes (another genetic code). A transcript with an incomplete coding sequence is refused, and so is an `ENST` transcript without an ATG start (use its `NM_` ID).
@@ -43,7 +54,7 @@ The page has four tabs. Work from left to right. **Reset all** (top right) delet
 - Optional: type residues such as `1-210, 250` in "Align on residues" to choose which part is lined up. Leave it empty for automatic. "Zoom on residues" fades the rest and fills the picture with the residues you type. "Mark residues" (under Options) draws the residues you type, such as `58, 87` or `20-25`, as green spheres and lists their shifts under Residues. All three boxes take protein residue numbers, not `c.` positions (`c.120` lies in residue 40).
 - Press **Compare**. A zip uses its best-ranked model; a plain file is used as it is.
 
-**3. Results** (one block per case; on top four numbers, each with its published limit if there is one and the spread of the reference models: root-mean-square deviation (RMSD), median shift, share of residues moved over 2 Å, lDDT)
+**3. Results** (one block per case; on top four numbers, each with its published limit if there is one and the spread of the reference models: RMSD, median shift, share of residues moved over 2 Å, lDDT)
 
 - **Values and limits:** a value past its limit is red. Click a value to see the limit and its source. Each limit is a number from a peer-reviewed paper on the variation between experimental structures; none is a validated test for variant effects. Values without such a number are never red ([limits](docs/METHODS.md#warning-limits)).
 - **Sequence differences:** FoldShift compares the two sequences itself, names each change by its protein effect in HGVS style (substitution, deletion, duplication, insertion, `delins`, stop gain `Ter`, frameshift `fsTer`, or stop loss `extTer`), shows it aligned, and labels it in vermillion, the strongest color on the figures. The check box **Annotate sequence changes on the figures** (Compare and Results tabs, on by default) switches this off. Changes are found at the protein level; genomic structural or copy-number variants appear only through their effect on the protein sequence. With more than 12 separate differences, none is labeled.
