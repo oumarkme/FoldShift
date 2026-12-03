@@ -44,7 +44,11 @@ fn stages() {
         }
     }
     let t = Instant::now();
-    let p = psplot_render::profile_figure(&cmp, psplot_render::PRINT_DPI);
+    let p = psplot_render::profile_figure(
+        &cmp,
+        &psplot_render::Style::default(),
+        psplot_render::PRINT_DPI,
+    );
     eprintln!("profile figure: {:?}", t.elapsed());
     let t = Instant::now();
     psplot_render::encode_jpeg(&p, psplot_render::PRINT_DPI);

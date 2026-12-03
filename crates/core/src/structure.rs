@@ -110,14 +110,6 @@ impl AfResult {
         Ok(())
     }
 
-    /// Treat every residue as fully confident (files without confidence values).
-    pub fn drop_confidence(&mut self) {
-        for m in &mut self.models {
-            m.has_conf = false;
-            m.plddt.iter_mut().for_each(|x| *x = 100.0);
-        }
-    }
-
     /// Index (into `models`) of the best-ranked model: highest ranking_score, ties and missing scores -> lowest index.
     pub fn best(&self) -> usize {
         let mut best = 0;

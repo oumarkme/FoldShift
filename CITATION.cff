@@ -3,9 +3,9 @@ message: "If you use FoldShift, please cite it as below."
 title: "FoldShift"
 abstract: "A stand-alone app that prepares reference and case protein sequences for AlphaFold Server and compares two predicted or experimental protein structures."
 type: software
-version: 0.7.0
+version: 0.8.2
 doi: 10.5281/zenodo.24522813
-date-released: 2026-11-26
+date-released: 2026-12-03
 license: MIT
 repository-code: "https://github.com/oumarkme/FoldShift"
 authors:

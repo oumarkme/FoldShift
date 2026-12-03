@@ -3,6 +3,7 @@
 
 use crate::ss::{assign_ss, Ss};
 use crate::structure::{AfResult, Model, V3};
+use crate::variants::three;
 use serde::Serialize;
 
 pub type M3 = [[f64; 3]; 3];
@@ -220,6 +221,12 @@ fn pair_score(a: u8, b: u8, blosum: bool) -> f32 {
 
 /// Global alignment (Gotoh, affine gaps, free end gaps). Returns 0-based (ref, case) pairs of aligned residues.
 pub fn align_sequences(a: &[u8], b: &[u8], blosum: bool) -> Vec<(usize, usize)> {
+    gotoh(a, b, blosum, true)
+}
+
+/// `free_ends`: gaps before and after the aligned part cost nothing (structures are often longer at the ends).
+/// Naming sequence changes needs the opposite, because there a missing end is a change.
+fn gotoh(a: &[u8], b: &[u8], blosum: bool, free_ends: bool) -> Vec<(usize, usize)> {
     const NEG: f32 = -1e9;
     let (n, m) = (a.len(), b.len());
     let (open, ext) = if blosum {
@@ -232,12 +239,20 @@ pub fn align_sequences(a: &[u8], b: &[u8], blosum: bool) -> Vec<(usize, usize)> 
     let mut ph = vec![3u8; (n + 1) * w];
     let mut pe = vec![0u8; (n + 1) * w];
     let mut pf = vec![0u8; (n + 1) * w];
-    let mut h_prev = vec![0.0f32; w];
+    let edge = |len: usize| {
+        if free_ends || len == 0 {
+            0.0
+        } else {
+            open + ext * (len - 1) as f32
+        }
+    };
+    let mut h_prev: Vec<f32> = (0..w).map(edge).collect();
     let mut e_prev = vec![NEG; w];
     let mut f_prev = vec![NEG; w];
     let mut best = (0.0f32, 0usize, 0usize);
     for i in 1..=n {
         let mut h_cur = vec![0.0f32; w];
+        h_cur[0] = edge(i);
         let mut e_cur = vec![NEG; w];
         let mut f_cur = vec![NEG; w];
         for j in 1..=m {
@@ -262,7 +277,7 @@ pub fn align_sequences(a: &[u8], b: &[u8], blosum: bool) -> Vec<(usize, usize)> 
             }
             h_cur[j] = h;
             ph[i * w + j] = p;
-            if (i == n || j == m) && h > best.0 {
+            if free_ends && (i == n || j == m) && h > best.0 {
                 best = (h, i, j);
             }
         }
@@ -271,7 +286,7 @@ pub fn align_sequences(a: &[u8], b: &[u8], blosum: bool) -> Vec<(usize, usize)> 
         f_prev = f_cur;
     }
     let _ = (&e_prev, &f_prev);
-    let (_, mut i, mut j) = best;
+    let (mut i, mut j) = if free_ends { (best.1, best.2) } else { (n, m) };
     let mut pairs = Vec::new();
     let mut state = 0u8; // 0 H, 1 E, 2 F
     while i > 0 && j > 0 {
@@ -368,6 +383,7 @@ pub struct Robust {
     pub fit_rmsd: f64,
     pub median_distance: f64,
     pub max_distance: f64,
+    pub fraction_over_2a: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -381,6 +397,7 @@ pub struct Stats {
     pub rmsd_all_aligned: f64,
     pub median_distance: f64,
     pub max_distance: f64,
+    pub fraction_over_2a: f64,
     pub fraction_over_5a: f64,
     pub fraction_over_10a: f64,
     pub tm_score_under_this_fit: f64,
@@ -414,6 +431,9 @@ pub struct SsChange {
 pub struct Comparison {
     /// Residues were paired by their numbers in the files (not by sequence alignment).
     pub paired_by_number: bool,
+    /// Sequence changes and the chains with too many of them to name (see `name_changes`).
+    pub changes: Vec<SeqChange>,
+    pub unnamed: Vec<String>,
     /// Residue numbers shown for the reference and the case (see `numbering`), one per residue.
     pub ref_num: Vec<i32>,
     pub case_num: Vec<i32>,
@@ -540,15 +560,92 @@ fn pair_by_number(
     let same = pairs.iter().filter(|&&(i, j)| rs[i] == cs[j]).count();
     let set: std::collections::HashSet<&(usize, usize)> = pairs.iter().collect();
     let agree = by_sequence.iter().filter(|p| set.contains(p)).count();
-    (same as f64 >= 0.9 * pairs.len() as f64 && agree as f64 >= 0.9 * by_sequence.len() as f64)
+    // A case numbered without gaps (a prediction, or a renumbered file) with an insertion or deletion near the end
+    // would still pass the two shares above; the sequence alignment then pairs more identical residues.
+    let gapless = cm.resnums.windows(2).all(|w| w[1] == w[0] + 1);
+    let same_by_sequence = by_sequence.iter().filter(|&&(i, j)| rs[i] == cs[j]).count();
+    (same as f64 >= 0.9 * pairs.len() as f64
+        && agree as f64 >= 0.9 * by_sequence.len() as f64
+        && !(gapless && same < same_by_sequence))
         .then_some(pairs)
+}
+
+/// For every chain of the reference, the index of the case chain it is compared with. Chains are matched one to one by
+/// the share of identical residues; equal shares (copies of one protein) are decided by the chain letter, then by the
+/// order in the files. A chain with less than 30 % identical residues to every free case chain stays unmatched.
+fn match_chains(r: &[u8], rc: &[String], k: &[u8], kc: &[String]) -> Vec<Option<usize>> {
+    let (rs, ks) = (segments(rc), segments(kc));
+    let mut candidates = Vec::new();
+    for (i, &(letter, a, a1)) in rs.iter().enumerate() {
+        for (j, &(other, b, b1)) in ks.iter().enumerate() {
+            let (x, y) = (&r[a..a1], &k[b..b1]);
+            let same = align_sequences(x, y, true)
+                .iter()
+                .filter(|p| x[p.0] == y[p.1])
+                .count();
+            let share = same as f64 / x.len().max(y.len()).max(1) as f64;
+            // a stop gain can leave a short piece that matches its chain completely
+            let of_shorter = same as f64 / x.len().min(y.len()).max(1) as f64;
+            // Same letter, (nearly) the same sequence and a similar length come first: copies of one chain, some with
+            // unresolved residues, must not cross over, and a chain must not take its own fragment.
+            let own = letter == other && of_shorter >= 0.95 && share >= 0.8;
+            if of_shorter >= 0.3 {
+                candidates.push((own, share, letter == other, i.abs_diff(j), i, j));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(b.2.cmp(&a.2))
+            .then(a.3.cmp(&b.3))
+            .then(a.4.cmp(&b.4))
+    });
+    let mut out = vec![None; rs.len()];
+    let mut taken = vec![false; ks.len()];
+    for (_, _, _, _, i, j) in candidates {
+        if out[i].is_none() && !taken[j] {
+            out[i] = Some(j);
+            taken[j] = true;
+        }
+    }
+    out
+}
+
+/// Residue pairs from the sequences: one alignment for single chains, otherwise chain by chain, so that the order of
+/// the chains in the files does not matter.
+fn pair_by_sequence(
+    r: &[u8],
+    rc: &[String],
+    k: &[u8],
+    kc: &[String],
+    blosum: bool,
+) -> Vec<(usize, usize)> {
+    let (rs, ks) = (segments(rc), segments(kc));
+    if rs.len() == 1 && ks.len() == 1 {
+        return align_sequences(r, k, blosum);
+    }
+    let mut pairs = Vec::new();
+    for (&(_, a, a1), m) in rs.iter().zip(match_chains(r, rc, k, kc)) {
+        if let Some(j) = m {
+            let (_, b, b1) = ks[j];
+            pairs.extend(
+                align_sequences(&r[a..a1], &k[b..b1], blosum)
+                    .into_iter()
+                    .map(|(x, y)| (x + a, y + b)),
+            );
+        }
+    }
+    pairs
 }
 
 pub fn compare(reference: &AfResult, case: &AfResult, opt: &Options) -> Result<Comparison, String> {
     let (ri, ci) = (reference.best(), case.best());
-    let by_sequence = align_sequences(
+    let by_sequence = pair_by_sequence(
         reference.sequence.as_bytes(),
+        &reference.models[ri].chain,
         case.sequence.as_bytes(),
+        &case.models[ci].chain,
         opt.blosum,
     );
     let numbered = pair_by_number(reference, case, &by_sequence);
@@ -566,6 +663,7 @@ pub fn compare(reference: &AfResult, case: &AfResult, opt: &Options) -> Result<C
         opt,
     )?;
     c.paired_by_number = paired_by_number;
+    name_changes(&mut c);
     if opt.robustness {
         let mut rows = Vec::new();
         for (label, other, same) in [("case", case, false), ("reference (self)", reference, true)] {
@@ -574,7 +672,8 @@ pub fn compare(reference: &AfResult, case: &AfResult, opt: &Options) -> Result<C
                     continue;
                 }
                 let p: Vec<(usize, usize)> = if same {
-                    (0..reference.sequence.len()).map(|i| (i, i)).collect()
+                    // the same reference residues as the case values, so that the two can be compared
+                    pairs.iter().map(|&(i, _)| (i, i)).collect()
                 } else {
                     pairs.clone()
                 };
@@ -599,6 +698,7 @@ pub fn compare(reference: &AfResult, case: &AfResult, opt: &Options) -> Result<C
                     fit_rmsd: k.stats.fit_rmsd,
                     median_distance: k.stats.median_distance,
                     max_distance: k.stats.max_distance,
+                    fraction_over_2a: k.stats.fraction_over_2a,
                 });
             }
         }
@@ -648,10 +748,12 @@ fn core(
     } else if cand.iter().filter(|x| **x).count() < 10 {
         cand = identical.clone();
     }
-    // alignment blocks: contiguous in both sequences
+    // alignment blocks: contiguous in both sequences and within one chain
     let mut block = vec![0usize; pairs.len()];
     for k in 1..pairs.len() {
-        let contiguous = pairs[k].0 == pairs[k - 1].0 + 1 && pairs[k].1 == pairs[k - 1].1 + 1;
+        let ((a, b), (c, d)) = (pairs[k - 1], pairs[k]);
+        let contiguous =
+            c == a + 1 && d == b + 1 && rm.chain[a] == rm.chain[c] && cm.chain[b] == cm.chain[d];
         block[k] = block[k - 1] + usize::from(!contiguous);
     }
     let nblocks = block.last().map_or(0, |b| b + 1);
@@ -821,6 +923,7 @@ fn core(
         rmsd_all_aligned: rmsd(&all_q, &p),
         median_distance: median(&d),
         max_distance: d.iter().cloned().fold(0.0, f64::max),
+        fraction_over_2a: d.iter().filter(|x| **x > LIMIT_SHIFT_A).count() as f64 / n,
         fraction_over_5a: d.iter().filter(|x| **x > 5.0).count() as f64 / n,
         fraction_over_10a: d.iter().filter(|x| **x > 10.0).count() as f64 / n,
         tm_score_under_this_fit: tm,
@@ -889,6 +992,8 @@ fn core(
         stats,
         blocks,
         robustness: vec![],
+        changes: vec![],
+        unnamed: vec![],
         missing_in_case: missing,
         extra_in_case: extra,
         lddt,
@@ -941,13 +1046,453 @@ pub fn distance_table_csv(c: &Comparison) -> String {
     s
 }
 
-/// Reference positions (1-based) whose amino acid is substituted in the case protein (deleted residues are not listed).
-pub fn substituted_residues(reference: &str, case: &str) -> Vec<usize> {
-    align_sequences(reference.as_bytes(), case.as_bytes(), false)
-        .iter()
-        .filter(|&&(i, j)| reference.as_bytes()[i] != case.as_bytes()[j])
-        .map(|&(i, _)| i + 1)
+/// One difference between the reference and the case protein, found from the two sequences.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeqChange {
+    /// Protein-level name in HGVS style, in reference file numbers, such as "p.Gly60Asp" or "p.Val21_Ala26dup".
+    pub label: String,
+    /// Changed reference residues (0-based): substituted, deleted or replaced.
+    pub ref_res: Vec<usize>,
+    /// Changed case residues (0-based): substituted or new. Both copies of a duplication.
+    pub case_res: Vec<usize>,
+    /// The replaced stretch as half-open 0-based ranges: reference residues `ref_span` became `case_span`.
+    pub ref_span: (usize, usize),
+    pub case_span: (usize, usize),
+    /// Both sequences around the change, gaps as '-'.
+    pub view: ChangeView,
+}
+
+/// Aligned text of one change for the page: `before` + changed + `after` in both rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeView {
+    pub ref_before: String,
+    pub ref_changed: String,
+    pub ref_after: String,
+    pub case_before: String,
+    pub case_changed: String,
+    pub case_after: String,
+}
+
+/// More separate differences than this means two different proteins, not variants of one; none is labelled.
+pub const MAX_CHANGES: usize = 12;
+
+/// Differences between the two sequences, in order along the chain. A chain with more than `MAX_CHANGES` of them has
+/// none listed (see `unnamed_chains`). Several chains are named one by one, with the chain letter, in the numbers of
+/// that chain. When residues were paired by file numbers, unpaired residues are gaps in a file (not modelled), so only
+/// substitutions count.
+pub fn sequence_changes(c: &Comparison) -> Vec<SeqChange> {
+    c.changes.clone()
+}
+
+/// Name the sequence changes and keep them in the comparison (`compare` does this; call it again after changing the
+/// sequences, chains or residue numbers by hand).
+pub fn name_changes(c: &mut Comparison) {
+    (c.changes, c.unnamed) = chain_changes(c);
+}
+
+/// Chains with too many differences to name ("" when there is only one chain).
+pub fn unnamed_chains(c: &Comparison) -> Vec<String> {
+    c.unnamed.clone()
+}
+
+/// (chain letter, start, end) of each chain of a model.
+fn segments(chain: &[String]) -> Vec<(&str, usize, usize)> {
+    let mut starts = vec![0];
+    starts.extend((1..chain.len()).filter(|&i| chain[i] != chain[i - 1]));
+    starts.push(chain.len());
+    starts
+        .windows(2)
+        .map(|w| (chain.get(w[0]).map_or("", String::as_str), w[0], w[1]))
         .collect()
+}
+
+/// In a plain structure file a jump in the residue numbers is a part that was not resolved, not a deletion. The gap
+/// at position `at` of `seq` may have been shifted along a repeat, so every equivalent position is checked.
+fn unresolved(
+    source: &str,
+    numbers: &[i32],
+    at: usize,
+    other: &[u8],
+    from: usize,
+    to: usize,
+) -> bool {
+    if source == "AlphaFold Server" {
+        return false;
+    }
+    let (mut at, mut from, mut to) = (at, from, to);
+    loop {
+        if at < numbers.len() && numbers[at] > if at == 0 { 1 } else { numbers[at - 1] + 1 } {
+            return true;
+        }
+        // the same pair of sequences is explained by a gap one residue further toward the start
+        if at == 0 || from == 0 || other[from - 1] != other[to - 1] {
+            return false;
+        }
+        (at, from, to) = (at - 1, from - 1, to - 1);
+    }
+}
+
+fn chain_changes(c: &Comparison) -> (Vec<SeqChange>, Vec<String>) {
+    let (r, k) = (&c.ref_seq[..], &c.case_seq[..]);
+    let (rs, ks) = (segments(&c.ref_model.chain), segments(&c.case_model.chain));
+    let several = rs.len() > 1 || ks.len() > 1;
+    let matched = if several {
+        match_chains(r, &c.ref_model.chain, k, &c.case_model.chain)
+    } else {
+        Vec::new()
+    };
+    let (mut found, mut skipped) = (Vec::new(), Vec::new());
+    for (n, &(letter, a, a1)) in rs.iter().enumerate() {
+        let (b, b1) = if several {
+            // a chain without a counterpart is listed as absent, not named residue by residue
+            let Some(j) = matched[n] else { continue };
+            (ks[j].1, ks[j].2)
+        } else {
+            (0, k.len())
+        };
+        let by_number = c.paired_by_number;
+        let pairs: Vec<_> = c
+            .pairs
+            .iter()
+            .filter(|p| (a..a1).contains(&p.0) && (b..b1).contains(&p.1))
+            .map(|p| (p.0 - a, p.1 - b))
+            .collect();
+        let numbers = if several {
+            &c.ref_model.resnums[a..a1]
+        } else {
+            &c.ref_num[..]
+        };
+        let (rr, kk) = (&r[a..a1], &k[b..b1]);
+        let Some(list) = changes_between(rr, kk, &pairs, numbers, by_number) else {
+            skipped.push(if several {
+                letter.to_string()
+            } else {
+                String::new()
+            });
+            continue;
+        };
+        for mut x in list {
+            let ((i, i1), (j, j1)) = (x.ref_span, x.case_span);
+            let of = |v: &[i32], x: usize, y: usize| v[x.min(v.len())..y.min(v.len())].to_vec();
+            let hidden_in_case = j == j1
+                && unresolved(
+                    &c.case_source,
+                    &of(&c.case_model.resnums, b, b1),
+                    j,
+                    rr,
+                    i,
+                    i1,
+                );
+            let hidden_in_ref = i == i1
+                && unresolved(
+                    &c.ref_source,
+                    &of(&c.ref_model.resnums, a, a1),
+                    i,
+                    kk,
+                    j,
+                    j1,
+                );
+            if hidden_in_case || hidden_in_ref {
+                continue;
+            }
+            if several {
+                x.label = format!("{letter}:{}", x.label);
+            }
+            x.ref_res.iter_mut().for_each(|v| *v += a);
+            x.case_res.iter_mut().for_each(|v| *v += b);
+            x.ref_span = (i + a, i1 + a);
+            x.case_span = (j + b, j1 + b);
+            found.push(x);
+        }
+    }
+    (found, skipped)
+}
+
+/// A stretch of this many identical residues without a gap means that the reading frame is still intact there.
+const IN_FRAME_RUN: usize = 5;
+
+/// `sequence_changes` for one chain; `ref_num` names the reference residues. `pairs` is used only when the residues
+/// were paired by file numbers (`by_number`); otherwise the changes follow from the two sequences alone.
+pub fn changes_between(
+    r: &[u8],
+    k: &[u8],
+    pairs: &[(usize, usize)],
+    ref_num: &[i32],
+    by_number: bool,
+) -> Option<Vec<SeqChange>> {
+    // changed stretches as half-open ranges [ref start, ref end, case start, case end]
+    let mut ev: Vec<[usize; 4]> = Vec::new();
+    let mut frameshift = None;
+    if by_number {
+        for &(i, j) in pairs {
+            if r[i] != k[j] {
+                match ev.last_mut() {
+                    Some(l) if l[1] == i && l[3] == j && ref_num[i] == ref_num[i - 1] + 1 => {
+                        (l[1], l[3]) = (i + 1, j + 1)
+                    }
+                    _ => ev.push([i, i + 1, j, j + 1]),
+                }
+            }
+        }
+    } else {
+        let head = r.iter().zip(k).take_while(|(a, b)| a == b).count();
+        let tail = r[head..]
+            .iter()
+            .rev()
+            .zip(k[head..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        // A "deletion" of a long stretch that leaves only one or two residues is what a frameshift with a very short new
+        // tail looks like when the new residue happens to equal the last reference residue.
+        let short_tail = head + tail == k.len()
+            && (1..=2).contains(&tail)
+            && head < k.len()
+            && r.len() - k.len() >= 10;
+        if short_tail {
+            frameshift = Some(0);
+            ev.push([head, r.len(), head, k.len()]);
+        } else if head + tail == r.len() || head + tail == k.len() {
+            // one pure deletion, insertion or duplication (or none); the longest common start is the 3' rule
+            if r.len() != k.len() {
+                ev.push([head, r.len() - tail, head, k.len() - tail]);
+            }
+        } else {
+            let aligned: Vec<(usize, usize)> = gotoh(&r[head..], &k[head..], true, false)
+                .into_iter()
+                .map(|(i, j)| (i + head, j + head))
+                .collect();
+            // the end of the last stretch that is still in frame
+            let (mut i, mut j, mut run) = (head, head, 0);
+            let mut last = (usize::MAX, usize::MAX);
+            for &(a, b) in &aligned {
+                let next = a == last.0.wrapping_add(1) && b == last.1.wrapping_add(1);
+                run = match (r[a] == k[b], next) {
+                    (false, _) => 0,
+                    (true, true) => run + 1,
+                    (true, false) => 1,
+                };
+                if run >= IN_FRAME_RUN {
+                    (i, j) = (a + 1, b + 1);
+                }
+                last = (a, b);
+            }
+            while i < r.len() && j < k.len() && r[i] == k[j] {
+                (i, j) = (i + 1, j + 1);
+            }
+            // Frameshift: both ends differ, and from here on the two sequences are unrelated.
+            let (left_r, left_k) = (r.len() - i, k.len() - j);
+            let same = r[i..].iter().zip(&k[j..]).filter(|(a, b)| a == b).count();
+            let shifted = tail <= 2
+                && left_r > 0
+                && left_k > 0
+                && (left_r != left_k || left_r >= 4)
+                // one chance match in a tail of a few residues does not mean that the frame is intact
+                && (same * 2 < left_r.min(left_k) || (left_r.min(left_k) <= 2 && same <= 1));
+            let (end_r, end_k) = if shifted { (i, j) } else { (r.len(), k.len()) };
+            let mut add = |e: [usize; 4]| {
+                let gapped = |e: &[usize; 4]| e[1] - e[0] != e[3] - e[2];
+                match ev.last_mut() {
+                    // Touching stretches are one change. An insertion or deletion also takes in a stretch up to two
+                    // unchanged residues away; separate substitutions stay separate.
+                    Some(l)
+                        if (e[0] == l[1] && e[2] == l[3])
+                            || ((gapped(l) || gapped(&e))
+                                && e[0] <= l[1] + 2
+                                && e[2] <= l[3] + 2) =>
+                    {
+                        (l[1], l[3]) = (e[1], e[3])
+                    }
+                    _ => ev.push(e),
+                }
+            };
+            let (mut i0, mut j0) = (head, head);
+            let inside = aligned.iter().filter(|p| p.0 < end_r && p.1 < end_k);
+            for &(a, b) in inside.chain(std::iter::once(&(end_r, end_k))) {
+                if a > i0 || b > j0 {
+                    add([i0, a, j0, b]);
+                }
+                if a < end_r && b < end_k && r[a] != k[b] {
+                    add([a, a + 1, b, b + 1]);
+                }
+                (i0, j0) = (a + 1, b + 1);
+            }
+            if shifted {
+                // anything just before the new frame belongs to the same event
+                let (mut a, mut b) = (i, j);
+                while let Some(l) = ev.last().copied() {
+                    if l[1] + 2 < a {
+                        break;
+                    }
+                    (a, b) = (l[0], l[2]);
+                    ev.pop();
+                }
+                frameshift = Some(ev.len());
+                ev.push([a, r.len(), b, k.len()]);
+            }
+        }
+    }
+    if ev.len() > MAX_CHANGES {
+        return None;
+    }
+    Some(
+        ev.into_iter()
+            .enumerate()
+            .map(|(n, e)| describe(r, k, ref_num, e, frameshift == Some(n)))
+            .collect(),
+    )
+}
+
+/// Up to 10 residues on each side of the change; a long changed stretch keeps its two ends.
+fn view_of(r: &[u8], k: &[u8], [a, b, x, y]: [usize; 4]) -> ChangeView {
+    let text = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
+    let width = (b - a).max(y - x);
+    let changed = |s: &[u8]| {
+        let mut t = text(s);
+        t.extend(std::iter::repeat_n('-', width - s.len()));
+        if width > 30 {
+            format!("{}...{}", &t[..12], &t[width - 12..])
+        } else {
+            t
+        }
+    };
+    let n = 10.min(a).min(x);
+    let m = 10.min(r.len() - b).min(k.len() - y);
+    ChangeView {
+        ref_before: text(&r[a - n..a]),
+        ref_changed: changed(&r[a..b]),
+        ref_after: text(&r[b..b + m]),
+        case_before: text(&k[x - n..x]),
+        case_changed: changed(&k[x..y]),
+        case_after: text(&k[y..y + m]),
+    }
+}
+
+fn describe(
+    r: &[u8],
+    k: &[u8],
+    ref_num: &[i32],
+    [mut a, mut b, mut x, mut y]: [usize; 4],
+    frameshift: bool,
+) -> SeqChange {
+    // HGVS 3' rule: a deletion or insertion inside a repeat is placed at its last possible position
+    if a == b && y > x {
+        while y < k.len() && a < r.len() && k[x] == k[y] && r[a] == k[y] {
+            (a, b, x, y) = (a + 1, b + 1, x + 1, y + 1);
+        }
+    } else if x == y && b > a {
+        while b < r.len() && x < k.len() && r[a] == r[b] && r[b] == k[x] {
+            (a, b, x, y) = (a + 1, b + 1, x + 1, y + 1);
+        }
+    }
+    // letters without a three-letter code, such as modified residues in structure files
+    let aa = |c: u8| match three(c as char) {
+        "?" => "Xaa",
+        t => t,
+    };
+    let res = |i: usize| format!("{}{}", aa(r[i]), ref_num[i]);
+    let span = |a: usize, b: usize| {
+        if b - a == 1 {
+            res(a)
+        } else {
+            format!("{}_{}", res(a), res(b - 1))
+        }
+    };
+    let new = |x: usize, y: usize| {
+        if y - x <= 4 {
+            k[x..y].iter().map(|&q| aa(q)).collect::<String>()
+        } else {
+            format!("({} aa)", y - x)
+        }
+    };
+    let (mut ref_res, mut case_res): (Vec<usize>, Vec<usize>) =
+        ((a..b).collect(), (x..y).collect());
+    let n = y - x;
+    // HGVS protein names for changes that run to the end of both sequences
+    let to_end = b == r.len() && y == k.len();
+    let copy =
+        a == b && n > 0 && a >= n && x >= n && k[x - n..x] == k[x..y] && r[a - n..a] == k[x..y];
+    let label = if frameshift {
+        // the new stop is counted from the first changed residue, which is number 1
+        format!("p.{}{}fsTer{}", res(a), aa(k[x]), n + 1)
+    } else if to_end && x == y && a < b {
+        // a stop gained is written as a substitution by Ter, not as a deletion
+        format!("p.{}Ter", res(a))
+    } else if to_end && a == b && n > 0 && a > 0 && !copy {
+        // stop lost: n residues added, the first one in place of the stop
+        format!("p.Ter{}{}extTer{n}", ref_num[a - 1] + 1, aa(k[x]))
+    } else if b - a == 1 && n == 1 {
+        format!("p.{}{}", res(a), aa(k[x]))
+    } else if x == y {
+        format!("p.{}del", span(a, b))
+    } else if copy {
+        case_res = (x - n..y).collect();
+        ref_res = (a - n..a).collect();
+        format!("p.{}dup", span(a - n, a))
+    } else if a == b && a > 0 && a < r.len() {
+        ref_res = vec![a - 1, a];
+        format!("p.{}ins{}", span(a - 1, a + 1), new(x, y))
+    } else if a == 0 && b == 0 {
+        // added before the first residue
+        ref_res = vec![0];
+        format!("{n} aa added before {}", res(0))
+    } else {
+        format!("p.{}delins{}", span(a, b), new(x, y))
+    };
+    // HGVS: a consequence predicted without RNA or protein evidence is written in parentheses
+    let label = match label.strip_prefix("p.") {
+        Some(x) => format!("p.({x})"),
+        None => label,
+    };
+    if a == b && a == r.len() && ref_res.is_empty() {
+        ref_res = vec![r.len() - 1];
+    }
+    SeqChange {
+        label,
+        ref_res,
+        case_res,
+        ref_span: (a, b),
+        case_span: (x, y),
+        view: view_of(r, k, [a, b, x, y]),
+    }
+}
+
+/// 75th percentile of the largest pairwise RMSD among the conformers of rigid proteins (Monzon et al., 2017,
+/// PLoS Comput Biol 13:e1005398).
+pub const LIMIT_RMSD_A: f64 = 1.13;
+/// Between experimental structures of the same components in different space groups, 5% of C-alpha atoms differ by
+/// more than 2 A (Terwilliger et al., 2024, Nat Methods 21:110).
+pub const LIMIT_SHIFT_A: f64 = 2.0;
+pub const LIMIT_SHIFT_FRACTION: f64 = 0.05;
+
+/// Values past these limits are shown in red. Every limit is a number from a peer-reviewed paper that describes the
+/// normal variation of experimental structures; none was validated as a test for variant effects. Values without such a
+/// number (median shift, lDDT) have no limit.
+#[derive(Debug, Clone, Serialize)]
+pub struct Limits {
+    pub rmsd: f64,
+    pub fraction_over_2a: f64,
+    pub residue_shift: f64,
+    /// Largest difference of the reference's other models from its best model (None: no other model). A value above
+    /// its limit but not above this cannot be told apart from the variation of one sequence.
+    pub model_noise_rmsd: Option<f64>,
+    pub model_noise_fraction: Option<f64>,
+}
+
+pub fn limits(c: &Comparison) -> Limits {
+    let noise = |f: fn(&Robust) -> f64| {
+        c.robustness
+            .iter()
+            .filter(|r| r.comparison.starts_with("reference"))
+            .map(f)
+            .reduce(f64::max)
+    };
+    Limits {
+        rmsd: LIMIT_RMSD_A,
+        fraction_over_2a: LIMIT_SHIFT_FRACTION,
+        residue_shift: LIMIT_SHIFT_A,
+        model_noise_rmsd: noise(|r| r.rmsd_all_aligned),
+        model_noise_fraction: noise(|r| r.fraction_over_2a),
+    }
 }
 
 /// One row per residue the user marked (or that a variant changed): how far it moved.
@@ -1017,6 +1562,15 @@ pub fn marked_rows(c: &Comparison, marks: &[usize]) -> Vec<MarkRow> {
         .collect()
 }
 
+/// A residue range (0-based positions) as the reader knows it: file numbers, with the chain letter if there are several.
+fn place(m: &Model, numbers: &[i32], a: usize, b: usize) -> String {
+    if segments(&m.chain).len() < 2 {
+        return format!("{}-{}", numbers[a], numbers[b]);
+    }
+    let one = |i: usize| format!("{}:{}", m.chain[i], m.resnums[i]);
+    format!("{} to {}", one(a), one(b))
+}
+
 /// Plain-language summary of a comparison for people who do not read the tables.
 pub fn plain_summary(c: &Comparison) -> Vec<String> {
     let s = &c.stats;
@@ -1055,16 +1609,44 @@ pub fn plain_summary(c: &Comparison) -> Vec<String> {
             b.mean()
         ));
     }
-    for &(a, b) in &c.missing_in_case {
-        let (a, b) = (c.ref_num[a - 1], c.ref_num[b - 1]);
+    let changes = sequence_changes(c);
+    if !changes.is_empty() {
+        let list: Vec<&str> = changes.iter().map(|x| x.label.as_str()).collect();
         out.push(format!(
-            "Reference residues {a}-{b} have no counterpart in the case (deleted or cut off)."
+            "Sequence changes, labelled on the figures: {}.",
+            list.join(", ")
+        ));
+        let shifted = changes.iter().any(|x| {
+            x.case_res.is_empty()
+                && !c.missing_in_case.is_empty()
+                && !c
+                    .missing_in_case
+                    .contains(&(x.ref_span.0 + 1, x.ref_span.1))
+        });
+        if shifted {
+            out.push("A deletion inside a repeated stretch is named at its last possible position (HGVS rule), so its name can differ by a few residues from the stretch listed and plotted as absent.".into());
+        }
+    }
+    for chain in unnamed_chains(c) {
+        let what = if chain.is_empty() {
+            "The two sequences differ".into()
+        } else {
+            format!("Chain {chain} differs")
+        };
+        out.push(format!(
+            "{what} in more than {MAX_CHANGES} places, so these changes are not labelled."
+        ));
+    }
+    for &(a, b) in &c.missing_in_case {
+        let range = place(&c.ref_model, &c.ref_num, a - 1, b - 1);
+        out.push(format!(
+            "Reference residues {range} have no counterpart in the case (deleted or cut off)."
         ));
     }
     for &(a, b) in &c.extra_in_case {
-        let (a, b) = (c.case_num[a - 1], c.case_num[b - 1]);
+        let range = place(&c.case_model, &c.case_num, a - 1, b - 1);
         out.push(format!(
-            "Case residues {a}-{b} have no counterpart in the reference (new sequence)."
+            "Case residues {range} have no counterpart in the reference (new sequence)."
         ));
     }
     if s.low_confidence_shifts > 0 {
@@ -1103,7 +1685,7 @@ pub fn plain_summary(c: &Comparison) -> Vec<String> {
         let lo = selfs.iter().cloned().fold(f64::INFINITY, f64::min);
         let hi = selfs.iter().cloned().fold(0.0, f64::max);
         out.push(format!(
-            "Noise level: the other AlphaFold models of the reference itself differ from its best model by {lo:.1}-{hi:.1} \u{c5} RMSD. Differences of this size or smaller are not evidence of a real effect."
+            "Noise level: the other AlphaFold models of the reference itself differ from its best model by {lo:.1}-{hi:.1} \u{c5} RMSD over the same residues."
         ));
     }
     if c.blocks.len() > 1 {

@@ -417,6 +417,13 @@ impl Frame {
                     .collect()
             })
             .collect();
+        // Outer silhouette: a background pixel is outlined if the model comes within `ow` pixels (a disc). Looking up
+        // the horizontal distance to the model in each of the 2*ow+1 rows is the same test as visiting every pixel of
+        // the disc, without the square of the work.
+        let near_x = distance_in_row(&src, w);
+        let reach: Vec<u16> = (0..=ow)
+            .map(|dy| ((ow * ow - dy * dy) as f64).sqrt() as u16)
+            .collect();
         par_rows(&mut self.img.rgba, w * 4, |y0, band| {
             for (r, row) in band.chunks_exact_mut(w * 4).enumerate() {
                 let y = y0 + r;
@@ -425,20 +432,14 @@ impl Frame {
                     let p = &mut row[x * 4..x * 4 + 3];
                     if z == NEAR {
                         // background pixel next to the model gets the outline (outer silhouette)
-                        'o: for dy in -ow..=ow {
-                            for dx in -ow..=ow {
-                                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                                if nx >= 0
-                                    && ny >= 0
-                                    && nx < w as i64
-                                    && ny < h as i64
-                                    && src[ny as usize * w + nx as usize] != NEAR
-                                    && dx * dx + dy * dy <= ow * ow
-                                {
-                                    p.copy_from_slice(&out_col);
-                                    break 'o;
-                                }
-                            }
+                        let hit = (-ow..=ow).any(|dy| {
+                            let ny = y as i64 + dy;
+                            ny >= 0
+                                && ny < h as i64
+                                && near_x[ny as usize * w + x] <= reach[dy.unsigned_abs() as usize]
+                        });
+                        if hit {
+                            p.copy_from_slice(&out_col);
                         }
                         continue;
                     }
@@ -480,6 +481,35 @@ impl Frame {
             }
         });
     }
+}
+
+/// Horizontal distance from every pixel to the nearest model pixel of its own row (`u16::MAX`: none in the row).
+fn distance_in_row(depth: &[f32], w: usize) -> Vec<u16> {
+    let mut d = vec![u16::MAX; depth.len()];
+    par_rows(&mut d, w, |y0, band| {
+        for (r, row) in band.chunks_exact_mut(w).enumerate() {
+            let z = &depth[(y0 + r) * w..][..w];
+            let mut last = u16::MAX;
+            for x in 0..w {
+                last = if z[x] != NEAR {
+                    0
+                } else {
+                    last.saturating_add(1)
+                };
+                row[x] = last;
+            }
+            last = u16::MAX;
+            for x in (0..w).rev() {
+                last = if z[x] != NEAR {
+                    0
+                } else {
+                    last.saturating_add(1)
+                };
+                row[x] = row[x].min(last);
+            }
+        }
+    });
+    d
 }
 
 #[cfg(test)]

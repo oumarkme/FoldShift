@@ -1,6 +1,6 @@
 //! Tests of the v0.0.2 additions: secondary structure, BLOSUM62 pairing, several chains, substituted residues.
 
-use psplot_core::compare::{align_sequences, compare, substituted_residues, Options};
+use psplot_core::compare::{align_sequences, compare, sequence_changes, Options};
 use psplot_core::ss::{assign_ss, Ss};
 use psplot_core::structure::{load_zip, parse_cif};
 use std::fs::File;
@@ -43,8 +43,6 @@ fn blosum_pairs_through_substitutions() {
         let p = align_sequences(a, b, blosum);
         assert_eq!(p.len(), a.len());
     }
-    assert_eq!(substituted_residues("MKTAYIAKQ", "MKTAYLAKQ"), vec![6]);
-    assert!(substituted_residues("MKTAYIAKQ", "MKTAYIAKQ").is_empty());
 }
 
 #[test]
@@ -252,11 +250,103 @@ fn alphafold_server_hba1_g60d() {
         (r.source.as_str(), r.sequence.len(), r.models.len()),
         ("AlphaFold Server", 142, 5)
     );
-    assert_eq!(substituted_residues(&r.sequence, &c.sequence), vec![60]);
     assert!(r.models[r.best()].pae.is_some() && c.models[c.best()].pae.is_some());
     let cmp = compare(&r, &c, &Options::default()).unwrap();
     // one substitution in a well-folded helical protein: one block, nearly identical backbones
     assert!(cmp.missing_in_case.is_empty() && cmp.blocks.len() == 1);
     assert!(cmp.stats.fit_rmsd < 0.5 && cmp.stats.fit_residues > 130);
     assert!(cmp.stats.lddt_ca > 0.98);
+    assert_eq!(labels(&cmp), ["p.(Gly60Asp)"]);
+}
+
+fn labels(c: &psplot_core::compare::Comparison) -> Vec<String> {
+    sequence_changes(c).into_iter().map(|x| x.label).collect()
+}
+
+#[test]
+fn sequence_changes_are_named() {
+    let r = zip("fold_hba_reference.zip");
+    let base = compare(&r, &r, &Options::default()).unwrap();
+    assert!(labels(&base).is_empty());
+    // change the case sequence of a real comparison; pairs come from the same alignment as in a run
+    let with = |case: Vec<u8>| {
+        let mut c = base.clone();
+        c.pairs = align_sequences(&c.ref_seq, &case, true);
+        c.case_seq = case;
+        psplot_core::compare::name_changes(&mut c);
+        c
+    };
+    let s = base.ref_seq.clone();
+    let edit = |a: usize, b: usize, new: &[u8]| {
+        let mut v = s.clone();
+        v.splice(a..b, new.iter().copied());
+        with(v)
+    };
+    // residues 21-26 copied once more, directly after themselves
+    let dup = edit(26, 26, &s[20..26]);
+    let found = sequence_changes(&dup);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].label.ends_with("dup)"), "{}", found[0].label);
+    assert_eq!(found[0].case_res.len(), 12);
+    let del = sequence_changes(&edit(40, 43, b""));
+    assert_eq!(del.len(), 1);
+    assert!(del[0].label.ends_with("del)") && del[0].case_res.is_empty());
+    assert_eq!(del[0].ref_res.len(), 3);
+    let ins = labels(&edit(50, 50, b"WWWW"));
+    assert!(
+        ins.len() == 1 && ins[0].ends_with("insTrpTrpTrpTrp)"),
+        "{ins:?}"
+    );
+    // substitutions two or three residues apart stay separate (CFTR constructs E550G, Q553R, K555R)
+    let mut v = s.clone();
+    for i in [49, 52, 54] {
+        v[i] = if v[i] == b'W' { b'C' } else { b'W' };
+    }
+    let separate = labels(&with(v));
+    assert!(
+        separate.len() == 3 && separate.iter().all(|l| !l.contains("del")),
+        "{separate:?}"
+    );
+    // truncation and a frameshift-like new tail
+    let stop = labels(&edit(100, 142, b""));
+    assert!(
+        stop.len() == 1 && stop[0].ends_with("Ter)") && !stop[0].contains("del"),
+        "{stop:?}"
+    );
+    let longer = labels(&edit(142, 142, b"WWPC"));
+    assert_eq!(longer, ["p.(Ter143TrpextTer4)"]);
+    let tail = labels(&edit(80, 142, &b"WPRCWHMQRPWCCMHRPQWRCMPHW".repeat(2)));
+    assert_eq!(tail.len(), 1, "{tail:?}");
+    assert!(tail[0].ends_with("fsTer51)"), "{tail:?}");
+    // a short new tail, as a frameshift near a stop gives
+    let short = labels(&edit(80, 142, b"WPRCWHMQRPW"));
+    assert!(
+        short.len() == 1 && short[0].ends_with("fsTer12)"),
+        "{short:?}"
+    );
+}
+
+#[test]
+fn a_duplication_near_the_end_of_plain_files_is_not_paired_by_number() {
+    // T4 lysozyme, and a copy with residues 154-156 repeated and numbered 1..n like a prediction
+    let text = std::fs::read_to_string(format!(
+        "{}/../../test/data/1L63.pdb",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let atoms: Vec<&str> = text.lines().filter(|l| l.starts_with("ATOM")).collect();
+    let resi = |l: &str| l[22..26].trim().parse::<usize>().unwrap();
+    let mut case = String::new();
+    for l in atoms.iter().filter(|l| resi(l) <= 156) {
+        case.push_str(&format!("{l}\n"));
+    }
+    for l in atoms.iter().filter(|l| resi(l) >= 154) {
+        let n = resi(l) + 3;
+        case.push_str(&format!("{}{n:>4}{}\n", &l[..22], &l[26..]));
+    }
+    let load = |s: &str| psplot_core::structure::load_any(s.as_bytes(), "x.pdb", None).unwrap();
+    let cmp = compare(&load(&text), &load(&case), &Options::default()).unwrap();
+    assert!(!cmp.paired_by_number);
+    let found = labels(&cmp);
+    assert!(found.len() == 1 && found[0].ends_with("dup)"), "{found:?}");
 }

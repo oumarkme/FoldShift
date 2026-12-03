@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FoldShift</title>
 <style>
-:root{color-scheme:light;--ink:#1c1c1c;--mute:#666;--line:#e0e0e0;--bg:#f6f7f9;--acc:#0072B2;--accbg:#eaf3fa;--warn:#D55E00;--ok:#009E73;--case:#E69F00}
+:root{color-scheme:light;--ink:#1c1c1c;--mute:#666;--line:#e0e0e0;--bg:#f6f7f9;--acc:#0072B2;--accbg:#eaf3fa;--warn:#D55E00;--ok:#009E73;--case:#BDBDBD}
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;color:var(--ink);background:var(--bg)}
 header{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .bar{max-width:980px;margin:0 auto;padding:0 16px;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
@@ -21,6 +21,11 @@ textarea{min-height:70px;resize:vertical}
 button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer}
 button.sec{background:#fff;color:var(--acc)}button:disabled{opacity:.45;cursor:not-allowed}button.big{font-size:16px;padding:11px 32px}
 .row{display:flex;gap:14px;flex-wrap:wrap}.row>*{flex:1 1 220px}
+input[type=number]{width:100%;padding:8px 10px;border:1px solid #bdbdbd;border-radius:6px;font:inherit;background:#fff}
+input.invalid,input.invalid:focus{border-color:#D55E00;outline-color:#D55E00;background:#fdf3ee}
+.fix{font-size:13px;margin-top:3px;min-height:0}.fix.bad{color:#D55E00}.fix.good{color:var(--mute)}.fix button{font-size:12px;padding:1px 8px;margin-left:6px}
+.drop .rm{margin-top:8px;font-size:12px;padding:2px 10px}.drop.has b::before{content:"\2713  ";color:var(--ok)}
+.key{color:var(--mute);font-size:12px;margin:-4px 0 12px;display:flex;gap:16px;flex-wrap:wrap}.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:#D55E00}.key i.n{background:#999}
 .drop{display:block;border:2px dashed #bdbdbd;border-radius:10px;padding:22px 12px;text-align:center;cursor:pointer;background:#fcfcfc;font-weight:400;margin:0}
 .drop:hover,.drop.over{border-color:var(--acc);background:var(--accbg)}.drop.has{border-style:solid;border-color:var(--ok);background:#f1faf6}
 .drop input{display:none}.drop b{display:block;font-size:15px}.drop .nm{color:var(--mute);font-size:13px;word-break:break-all}.drop.has .nm{color:var(--ink)}
@@ -29,16 +34,20 @@ details>summary::-webkit-details-marker{display:none}
 .opts{border:1px solid var(--line);border-radius:8px;padding:2px 16px 14px;background:#fcfcfc}
 .opts h4{color:var(--mute);text-transform:uppercase;letter-spacing:.04em;font-size:12px;margin:14px 0 0}
 .opts label{font-weight:500;margin:8px 0 3px}
-.act{display:flex;align-items:center;gap:14px;margin-top:18px;flex-wrap:wrap}.msg{color:var(--mute);font-size:13px}
+.act{display:flex;align-items:center;gap:14px;margin-top:18px;flex-wrap:wrap}.msg{color:var(--mute);font-size:13px}.act.under{flex-direction:column;align-items:flex-start;gap:6px}
 .err{color:#fff;background:var(--warn);padding:8px 12px;border-radius:6px;margin:10px 0}
-.note{background:#fff7e6;border-left:4px solid var(--case);padding:6px 10px;margin:8px 0;font-size:13px}
+.note{background:#fff7e6;border-left:4px solid #E69F00;padding:6px 10px;margin:8px 0;font-size:13px}
 .seqs{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:14px}
 .seqs>div{border:1px solid var(--line);border-radius:8px;padding:10px 12px}.seqs header,.seqhead{display:flex;justify-content:space-between;align-items:center;position:static;border:0;padding:0 0 6px;background:none;font-weight:600}
 pre.seq{background:#f4f4f4;border-radius:6px;padding:8px;white-space:pre-wrap;word-break:break-all;font:12.5px/1.4 ui-monospace,Consolas,monospace;margin:0;max-height:200px;overflow:auto}
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left}th{color:var(--mute);font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0 12px}.tile{border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 .tile b{display:block;font-size:24px;line-height:1.25}.tile span{color:var(--mute);font-size:12px}
-.verdict{background:var(--accbg);border-left:4px solid var(--acc);padding:8px 12px;border-radius:4px}
+.val{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}.val.bad{color:#D55E00;font-weight:700}.val.noisy{color:var(--mute);font-weight:700;font-style:italic}
+.diff{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre;margin:0}.diff mark{background:#D55E00;color:#000;font-weight:700}
+.tile small{display:block;color:var(--mute);font-size:12px;margin-top:2px}
+dialog{max-width:520px;border:1px solid var(--line);border-radius:8px;padding:16px 20px}dialog::backdrop{background:#0004}dialog h4{margin:0 0 8px}
+
 .subtabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:18px 0 14px;flex-wrap:wrap}
 .subtabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--mute);padding:8px 14px}.subtabs button.on{color:var(--acc);border-bottom-color:var(--acc);font-weight:600}
 .pane{display:none}.pane.on{display:block}
@@ -58,37 +67,39 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 <main>
 
 <section class="panel" id="s1"><h2>Sequences for AlphaFold Server</h2>
-<label for="tx">Transcript or protein ID</label><input type="text" id="tx" placeholder="NM_000558.5">
-<details><summary>Paste a sequence instead</summary><textarea id="own" placeholder=">HBA1&#10;MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSHGSAQVKGHGKKVADALTNAVAHVDDMPNALSALSDLHAHKLRVDPVNFKLLSHCLLVTLAAHLPAEFTPAVHASLDKFLASVSTVLTSKYR"></textarea></details>
-<label for="vs">Variants of the case</label><textarea id="vs" placeholder="c.179G>A"></textarea>
-<div class="hint">One per line. c. or p. notation; UniProt IDs take p. only.</div>
-<div class="act"><button id="goSeq">Get sequences</button><span class="msg" id="seqMsg"></span></div>
+<label for="tx">Transcript ID (NCBI NM_ or Ensembl ENST)</label><input type="text" id="tx" placeholder="e.g. NM_001122955.4">
+<div class="hint">Searches the NCBI and Ensembl APIs only.</div>
+<details id="ownBox"><summary>Paste a sequence instead</summary><textarea id="own" placeholder=">BSCL2&#10;MSTEKVDQKEEAGEKEVCGDQIKGPDKEEEPPAAASHGQGWRPGGRAARNARPEPG..."></textarea></details>
+<label for="vs">Variants of the case</label><textarea id="vs" placeholder="e.g. c.974dupG"></textarea>
+<div class="hint">One per line, c. or p. notation.</div>
+<div class="act under"><button id="goSeq">Get sequences</button><span class="msg" id="seqMsg"></span></div>
 <div id="seqErr"></div><div id="seqOut"></div></section>
 
-<section class="panel on" id="s2"><h2>Compare two structures</h2><div class="hint">AlphaFold Server zip, or a .cif or .pdb file. Optional: add its PAE file (.json, .npy, .npz) in the same box.</div>
-<div class="row"><div><label class="drop" id="dz1" for="rz"><b>Reference</b><span class="nm" id="n1">Drop or click</span><input type="file" id="rz" accept=".zip,.cif,.mmcif,.pdb,.ent,.json,.npy,.npz" multiple></label></div>
-<div><label class="drop" id="dz2" for="cz"><b>Case</b><span class="nm" id="n2">Drop or click (one or more)</span><input type="file" id="cz" accept=".zip,.cif,.mmcif,.pdb,.ent,.json,.npy,.npz" multiple></label></div></div>
-<div class="row"><div><label for="ch" title="For files with several chains: the chain letters to compare. Empty uses every chain.">Chains</label><input type="text" id="ch" placeholder="All chains"></div>
-<div><label for="fr">Align on residues</label><input type="text" id="fr" placeholder="Automatic"></div></div>
-<div class="hint">Chains: for example A or A, B (author letters; used for both files). Align on residues: for example 1-210, 250. Leave both empty for automatic.</div>
+<section class="panel on" id="s2"><h2>Compare two structures</h2><div class="hint">No structures yet? Predict them on <a href="https://alphafoldserver.com" target="_blank" rel="noopener">AlphaFold Server</a>, then drop the two results below.</div>
+<div class="row"><div><label class="drop" id="dz1" for="rz"><b>Reference</b><span class="nm" id="n1">Drop or click</span><button type="button" class="sec rm" id="rm1" hidden>Remove</button><input type="file" id="rz" accept=".zip,.cif,.mmcif,.pdb,.ent,.json,.npy,.npz" multiple></label></div>
+<div><label class="drop" id="dz2" for="cz"><b>Case</b><span class="nm" id="n2">Drop or click (one or more)</span><button type="button" class="sec rm" id="rm2" hidden>Remove</button><input type="file" id="cz" accept=".zip,.cif,.mmcif,.pdb,.ent,.json,.npy,.npz" multiple></label></div></div>
+<div class="row"><div><label for="ch" title="For files with several chains: the chain letters to compare. Empty uses every chain.">Chains</label><input type="text" id="ch" placeholder="All chains (e.g. A, B)"></div>
+<div><label for="fr">Align on residues</label><input type="text" id="fr" placeholder="Automatic (e.g. 1-325)"></div></div>
 <details><summary>Options</summary><div class="opts">
-<h4>Alignment</h4><div class="row"><div><label for="plddt" title="Residues below this AlphaFold confidence (0-100) are ignored when lining up.">Minimum pLDDT</label><input type="text" id="plddt" value="70"></div>
-<div><label for="cut" title="Residues still farther apart than this after lining up are left out of the alignment.">Tolerance (&Aring;)</label><input type="text" id="cut" value="2"></div>
+<h4>Alignment</h4><div class="row"><div><label for="plddt" title="Residues below this AlphaFold confidence (0-100) are ignored when lining up.">Minimum pLDDT</label><input type="number" min="0" max="100" step="any" id="plddt" value="70"></div>
+<div><label for="cut" title="Residues still farther apart than this after lining up are left out of the alignment.">Tolerance (&Aring;)</label><input type="number" min="0" step="0.5" id="cut" value="2"></div>
 <div><label for="pair" title="How residues of the two sequences are matched.">Matching</label><select id="pair"><option value="blosum">By similarity (BLOSUM62)</option><option value="identity">Identical only</option></select></div></div>
-<h4>Figures</h4><div class="row"><div><label for="cap" title="Distances at or above this get the brightest color.">Color scale maximum (&Aring;)</label><input type="text" id="cap" value="10"></div>
+<h4>Figures</h4><div class="row"><div><label for="cap" title="Distances at or above this get the brightest color.">Color scale maximum (&Aring;)</label><input type="number" min="1" step="1" id="cap" value="10"></div>
 <div><label for="vw">View</label><select id="vw"><option value="0">Automatic</option><option value="1">Turn 90&deg; vertical</option><option value="2">Turn 90&deg; horizontal</option></select></div></div>
-<div class="row"><div><label for="fo" title="Reference residues to look at closely; the rest is drawn faded.">Zoom on residues</label><input type="text" id="fo" placeholder="Whole protein"></div>
-<div><label for="mk" title="Reference residues drawn as green spheres. Filled in from your variants in step 1.">Mark residues</label><input type="text" id="mk" placeholder="None"></div></div>
+<div class="row"><div><label for="fo" title="Protein residue numbers of the reference to look at closely; the rest is drawn faded.">Zoom on residues</label><input type="text" id="fo" placeholder="Whole protein (e.g. 300-336)"></div>
+<div><label for="mk" title="Protein residue numbers of the reference (not c. positions). They are drawn as green spheres on the overlay and listed under Residues. Sequence changes are marked automatically.">Mark residues</label><input type="text" id="mk" placeholder="None (e.g. 326 or 300-325)"></div></div>
 <label style="font-weight:400"><input type="checkbox" id="npl"> Skip the confidence figure</label>
 <h4>Settings file</h4><div class="tools"><button class="sec" id="saveSet">Save</button><label class="sec" style="display:inline-block;font-weight:400;cursor:pointer;margin:0;padding:8px 16px;border:1px solid var(--acc);border-radius:6px;color:var(--acc)">Load<input type="file" id="loadSet" accept=".json" style="display:none"></label></div>
 </div></details>
-<div class="act"><button class="big" id="goCmp" disabled>Compare</button><span id="cmpMsg" class="msg">Choose both files.</span></div><div id="cmpErr"></div></section>
+<label style="font-weight:400" title="Color the changed residues and write their HGVS names on the figures."><input type="checkbox" id="ann" checked> Annotate sequence changes on the figures</label>
+<div class="act under"><button class="big" id="goCmp" disabled>Compare</button><span id="cmpMsg" class="msg">Choose both files.</span></div><div id="cmpErr"></div></section>
 
 <section class="panel" id="s3"><div id="res"><p class="empty">No result yet.</p></div></section>
 
 <section class="panel" id="s4"><h2>History</h2><div id="histOut"><p class="hint">Loading...</p></div><p class="hint">Kept until you close the app.</p></section>
 
 </main>
+<dialog id="info"><h4 id="infoTitle"></h4><div id="infoText"></div><div class="act"><button onclick="$('#info').close()">Close</button></div></dialog>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -101,34 +112,77 @@ function go(n){CUR=n;document.querySelectorAll('.panel').forEach((p,i)=>p.classL
   document.querySelectorAll('#nav button').forEach((b,i)=>{b.classList.toggle('on',i+1===n);b.classList.toggle('done',i+1!==n&&((i===0&&!!SEQ)||(i===2&&HAVE)))});
   $('#nav [data-n="3"]').disabled=!HAVE;scrollTo(0,0)}
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>go(+b.dataset.n));
+/* sequence differences: one row per change, the changed letters on a colored ground */
+const diffTable=L=>L&&L.length?`<h4>Sequence differences</h4><table><tr><th>Change</th><th>Reference residues &rarr; case residues (positions)</th><th>Sequence (top: reference, bottom: case)</th></tr>${L.map(c=>{const v=c.view,span=s=>s[1]>s[0]+1?`${s[0]+1}-${s[1]}`:s[1]>s[0]?String(s[1]):'none';
+  return `<tr><td><b>${esc(c.label)}</b></td><td>${span(c.ref_span)} &rarr; ${span(c.case_span)}</td><td><pre class="diff">${esc(v.ref_before)}<mark>${esc(v.ref_changed)}</mark>${esc(v.ref_after)}\n${esc(v.case_before)}<mark>${esc(v.case_changed)}</mark>${esc(v.case_after)}</pre></td></tr>`}).join('')}</table>`:'';
+/* A value with a limit or a published scale is a button: red if past the limit, a click shows the basis. */
+const over=(x,lim)=>x!=null&&lim!=null&&x>lim;
+/* above the limit but not above the spread of the reference's own models: gray, it cannot be judged */
+const beyond=(x,lim,noise)=>over(x,lim)&&!(noise!=null&&x<=noise);
+const val_=(text,key,lim,past,noise,x)=>{const bad=past&&beyond(x??1,x==null?0:lim,x==null?null:noise),noisy=past&&!bad;
+  return `<button class="val${bad?' bad':noisy?' noisy':''}" data-k="${key}" data-lim="${lim??''}" data-bad="${bad?1:''}" data-noise="${noisy?noise:''}" title="Limit and source">${text}</button>`};
+const doi=(d,t)=>`<a href="https://doi.org/${d}" target="_blank" rel="noopener">${t} doi:${d}</a>`;
+const MON=doi('10.1371/journal.pcbi.1005398','Monzon AM, et al. (2017). Conformational diversity analysis reveals three functional mechanisms in proteins. <i>PLoS Comput Biol</i> 13:e1005398.');
+const TER=doi('10.1038/s41592-023-02087-4','Terwilliger TC, et al. (2024). AlphaFold predictions are valuable hypotheses and accelerate but do not replace experimental structure determination. <i>Nat Methods</i> 21:110-116.');
+const MAR=doi('10.1093/bioinformatics/btt473','Mariani V, et al. (2013). lDDT: a local superposition-free score. <i>Bioinformatics</i> 29:2722-2728.');
+const EBI='<a href="https://www.ebi.ac.uk/training/online/courses/alphafold/inputs-and-outputs/evaluating-alphafolds-predicted-structures-using-confidence-scores/plddt-understanding-local-confidence/" target="_blank" rel="noopener">EMBL-EBI training: pLDDT, understanding local confidence.</a>';
+const SHA=doi('10.1002/prot.25499','Shanthirabalan S, Chomilier J, Carpentier M (2018). Structural effects of point mutations in proteins. <i>Proteins</i> 86:853-867.');
+const NONE='Never red: we found no peer-reviewed limit for this value.';
+const INFO={
+  rmsd:['RMSD',l=>`Red above ${l} &Aring;.`,`Among conformers of the same rigid protein, 75% of proteins have a largest RMSD below 1.13 &Aring;. This describes experimental structures; it was not tested as a way to judge variants.<br>${MON}`],
+  frac2:['Residues moved over 2 &Aring;',l=>`Red above ${(100*l).toFixed(0)}%.`,`Between experimental structures of the same molecules crystallized in different space groups, 5% of C&alpha; atoms differ by more than 2 &Aring;. This describes experimental structures; it was not tested as a way to judge variants.<br>${TER}`],
+  rshift:['Shift of one residue',l=>`Red above ${l} &Aring;.`,`Only 5% of C&alpha; atoms differ by more than this between experimental structures of the same molecules in different space groups. A shift also depends on how the two structures were lined up.<br>${TER}`],
+  median:['Median shift',()=>NONE,`For comparison, matching C&alpha; atoms of experimental structures in different space groups differ by a median of 0.3 &Aring;.<br>${TER}`],
+  lddt:['lDDT-C&alpha; (whole structure)',()=>NONE,`1 means identical local distances. Unrelated structures score about 0.20 (all-atom lDDT).<br>${MAR}`],
+  rlddt:['lDDT-C&alpha; of one residue',()=>NONE,`1 means the distances around the residue are unchanged.<br>${MAR}`],
+  plddt:['pLDDT (confidence)',()=>'Never red: it says how sure the prediction is, not how different the two structures are.',`Above 90 very high, 70 to 90 confident, 50 to 70 low, below 50 very low. Read differences in low-confidence parts with caution.<br>${EBI}`]};
+document.addEventListener('click',e=>{const b=e.target.closest('.val');if(!b)return;
+  const [title,rule,basis]=INFO[b.dataset.k];
+  $('#infoTitle').innerHTML=title;
+  $('#infoText').innerHTML=`<p><b>${!b.dataset.lim&&/^(rmsd|frac2|rshift)$/.test(b.dataset.k)?'Run this comparison again to check the value against its limit.':rule(b.dataset.lim)}</b>${b.dataset.bad?' This value is past the limit.':''}</p>${b.dataset.noise?`<p>This value is past the limit, but the other models of the reference alone differ by as much (up to ${b.dataset.k==='frac2'?(100*b.dataset.noise).toFixed(0)+'%':(+b.dataset.noise).toFixed(2)+' &Aring;'}), so it is gray: it cannot be told apart from the variation of one sequence. The idea of judging a mutant against the variation among structures of the same sequence comes from a study of experimental structures; applying it to AlphaFold models is our choice. ${SHA}</p>`:''}<p>${basis}</p><p class="hint">Red means: larger than the usual variation reported in the cited paper. It is not a statistical test or a statement about disease.</p>`;
+  $('#info').showModal()});
 /* step 1 */
 const copyBtn=id=>`<button class="sec" onclick="navigator.clipboard.writeText(document.getElementById('${id}').textContent);this.textContent='Copied'">Copy</button>`;
+/* when the ID cannot be looked up: why the user's own sequence is needed, and what to paste */
+const PASTE=`<div class="note"><b>Paste the sequence yourself.</b> Only the NCBI (NM_) and Ensembl (ENST) APIs are searched, and only what they provide now, so that no other sequence is used by mistake.
+ For c. variants paste the transcript DNA from its start codon (ATG) to its end, so that c.1 is that A and a frameshift can read on; for p. variants a protein sequence is enough. <button type="button" class="sec" id="toPaste">Paste a sequence</button></div>`;
+/* where the answer is coming from, shown while waiting */
+const seqSource=()=>seqEmpty()||$('#own').value.trim()?'Working...':/^\s*enst/i.test($('#tx').value)?'Searching Ensembl...':'Searching NCBI...';
+let SEQBUSY=false; // one lookup at a time, so that an older answer cannot replace a newer one
 $('#goSeq').onclick=async()=>{
-  $('#seqErr').innerHTML='';$('#seqOut').innerHTML='';
-  const t0=Date.now(),tick=setInterval(()=>{$('#seqMsg').textContent=`Looking up... ${Math.round((Date.now()-t0)/1000)} s`},500);
+  $('#seqErr').innerHTML='';$('#seqOut').innerHTML='';SEQBUSY=true;$('#goSeq').disabled=true;
+  const t0=Date.now(),tick=setInterval(()=>{$('#seqMsg').textContent=`${seqSource()} ${Math.round((Date.now()-t0)/1000)} s`},500);
   const ac=new AbortController(),to=setTimeout(()=>ac.abort(),45000);let r,j;
-  try{r=await fetch('api/sequence',{method:'POST',signal:ac.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({transcript:$('#tx').value,sequence:$('#own').value,variants:$('#vs').value})});j=await r.json()}
-  catch(e){clearInterval(tick);clearTimeout(to);$('#seqMsg').textContent='';$('#seqErr').innerHTML='<div class="err">No answer within 45 s. Check the internet connection, or paste the sequence.</div>';return}
-  clearInterval(tick);clearTimeout(to);$('#seqMsg').textContent='';
-  if(!r.ok){$('#seqErr').innerHTML=`<div class="err">${esc(j.error)}</div>`;return}
-  SEQ=j;if(j.marks)$('#mk').value=j.marks;
+  try{r=await fetch('api/sequence',{method:'POST',signal:ac.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(seqEmpty()?{example:true}:{transcript:$('#tx').value,sequence:$('#own').value,variants:$('#vs').value})});j=await r.json()}
+  catch(e){clearInterval(tick);clearTimeout(to);SEQBUSY=false;seqReady();$('#seqErr').innerHTML='<div class="err">No answer within 45 s. Check the internet connection, or paste the sequence.</div>';return}
+  clearInterval(tick);clearTimeout(to);SEQBUSY=false;seqReady();
+  if(!r.ok){$('#seqErr').innerHTML=`<div class="err">${esc(j.error)}</div>`+(j.paste?PASTE:'');
+    if(j.paste)$('#toPaste').onclick=()=>{$('#ownBox').open=true;$('#own').focus();$('#own').scrollIntoView({block:'center'})};return}
+  SEQ=j;
   let h=`<h3>${esc(j.gene||j.accession)} <span class="hint">${esc(j.definition)}</span></h3>`;
   j.notes.forEach(n=>h+=`<div class="note">${esc(n)}</div>`);
   if(!j.changed)h+='<div class="note">The variants do not change the protein.</div>';
+  h+=diffTable(j.changes);
   h+=`<div class="seqs"><div><div class="seqhead"><span>Reference &middot; ${j.reference.length} aa</span>${copyBtn('sr')}</div><pre class="seq" id="sr">${j.reference}</pre></div>
   <div><div class="seqhead"><span>Case &middot; ${j.case.length} aa</span>${copyBtn('sc')}</div><pre class="seq" id="sc">${j.case}</pre></div></div>
   <div class="act"><span class="msg">Run both as separate jobs on AlphaFold Server, then download the two zips (or use any .cif or .pdb files).</span><button id="toCmp">Next: Compare</button></div>`;
   $('#seqOut').innerHTML=h;$('#toCmp').onclick=()=>go(2);go(1)};
+/* nothing typed: the example. Variants without a sequence to apply them to: wait for one */
+const seqEmpty=()=>!['tx','own','vs'].some(id=>$('#'+id).value.trim());
+const seqReady=()=>{const ok=seqEmpty()||!!($('#tx').value.trim()||$('#own').value.trim());$('#goSeq').disabled=SEQBUSY||!ok;
+  $('#seqMsg').textContent=seqEmpty()?'Nothing typed: runs the example, BSCL2 c.974dupG':ok?'':'Type an ID or paste a sequence.'};
+['tx','own','vs'].forEach(id=>$('#'+id).addEventListener('input',seqReady));seqReady();
+$('#tx').addEventListener('keydown',e=>{if(e.key==='Enter'&&!$('#goSeq').disabled)$('#goSeq').click()});
 /* settings */
 const HOME_VIEW={yaw:0,pitch:0,roll:0,zoom:1};
 let VIEW={...HOME_VIEW};
-const FIELDS=['ch','fr','fo','plddt','cut','cap','pair','vw','mk','npl','tx','vs'];
+const FIELDS=['ch','fr','fo','plddt','cut','cap','pair','vw','mk','npl','ann','tx','vs'];
 const val=id=>{const e=$('#'+id);return e.type==='checkbox'?e.checked:e.value};
 const setVal=(id,v)=>{const e=$('#'+id);if(!e||v==null)return;if(e.type==='checkbox')e.checked=!!v;else e.value=v};
-const params=extra=>Object.assign({chains:val('ch'),fit_region:val('fr'),focus:val('fo'),min_plddt:val('plddt'),cutoff:val('cut'),cap:val('cap'),pairing:val('pair'),view:val('vw'),mark:val('mk'),plddt:val('npl')?'0':'1',...VIEW},extra||{});
+const params=extra=>Object.assign({chains:val('ch'),fit_region:val('fr'),focus:val('fo'),min_plddt:val('plddt'),cutoff:val('cut'),cap:val('cap'),pairing:val('pair'),view:val('vw'),mark:val('mk'),annot:val('ann')?'1':'0',plddt:val('npl')?'0':'1',...VIEW},extra||{});
 function dl(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=name;a.click()}
 $('#saveSet').onclick=()=>{const o={};FIELDS.forEach(k=>o[k]=val(k));o.view3d=VIEW;dl('psplot_settings.json',JSON.stringify(o,null,1))};
-$('#loadSet').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const o=JSON.parse(await f.text());FIELDS.forEach(k=>setVal(k,o[k]));if(o.view3d)VIEW={...HOME_VIEW,...o.view3d}}catch(_){$('#cmpErr').innerHTML='<div class="err">That is not a settings file.</div>'}};
+$('#loadSet').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const o=JSON.parse(await f.text());FIELDS.forEach(k=>setVal(k,o[k]));if(o.view3d)VIEW={...HOME_VIEW,...o.view3d};refreshFiles();seqReady()}catch(_){$('#cmpErr').innerHTML='<div class="err">That is not a settings file.</div>'}};
 /* reset everything */
 $('#resetAll').onclick=async()=>{
   if(!confirm('Delete all comparisons and results, clear the form, and start clean?'))return;
@@ -142,30 +196,69 @@ const common=(a,b)=>{let k=0;while(k<a.length&&k<b.length&&a[k]===b[k])k++;retur
 function groups(fs){const S=fs.filter(f=>!isPae(f)),P=fs.filter(isPae);
   return S.map(a=>{let p=null;if(S.length===1&&P.length===1)p=P[0];else{let best=5;P.forEach(x=>{const c=common(stem(a.name),stem(x.name));if(c>best){best=c;p=x}})}return{s:a,p}})}
 const side=id=>groups([...$('#'+id).files]);
+const WANT='AlphaFold zip, .cif or .pdb (+ PAE file)';
 function label(g){return g.map(x=>x.s.name+(x.p?' + '+x.p.name:'')).join(', ')}
+let RUNNING=false; /* no second run while one is going, whatever is typed meanwhile */
 function refreshFiles(){const r=side('rz'),c=side('cz');
-  $('#n1').textContent=r.length?label(r.slice(0,1)):'Drop or click';$('#dz1').classList.toggle('has',!!r.length);
-  $('#n2').textContent=c.length?label(c):'Drop or click (one or more)';$('#dz2').classList.toggle('has',!!c.length);
-  const ok=r.length&&c.length;$('#goCmp').disabled=!ok;
-  $('#cmpMsg').textContent=ok?(c.length>1?`${c.length} cases, one reference.`:'Ready.'):(!r.length&&!c.length?'Choose both files.':!r.length?'Choose the reference file.':'Choose the case file.')}
+  $('#n1').textContent=r.length?label(r.slice(0,1)):'Drop or click: '+WANT;$('#rm1').hidden=!$('#rz').files.length;$('#dz1').classList.toggle('has',!!r.length);
+  $('#n2').textContent=c.length?label(c):'Drop or click, one or more: '+WANT;$('#rm2').hidden=!$('#cz').files.length;$('#dz2').classList.toggle('has',!!c.length);
+  const demo=isDemo(),wrong=checkBoxes(),ok=(demo||(r.length&&c.length))&&!wrong;$('#goCmp').disabled=RUNNING||!ok;
+  $('#cmpMsg').textContent=wrong?`Fix "${wrong}" first.`:demo?'No files chosen: runs the example, BSCL2 c.974dupG':ok?(c.length>1?`${c.length} cases, one reference.`:'Ready.'):!r.length?'Choose the reference file.':'Choose the case file.'}
+/* nothing chosen at all: Compare shows the built-in example */
+const isDemo=()=>!$('#rz').files.length&&!$('#cz').files.length;
+/* residue boxes are checked while typing; a variant written by mistake gets a one-click correction */
+const BOXES={fr:'Align on residues',fo:'Zoom on residues',mk:'Mark residues'};
+const joinRanges=t=>t.replace(/[\u2013\u2212]/g,'-').replace(/\s*-\s*/g,'-');
+function readResidues(text){
+  const all=new Set();
+  for(const p of joinRanges(text).split(/[,;\s]+/).filter(Boolean)){
+    const m=/^(\d+)(?:-(\d+))?$/.exec(p),a=m&&+m[1],b=m&&+(m[2]??m[1]);
+    if(!m||b<a||b-a>=100000||b>1e6)return{bad:p};
+    for(let i=a;i<=b;i++)all.add(i)}
+  return{n:all.size}}
+function suggest(p){
+  let m=/^c\.(\d+)(?![\d+\-*_])/i.exec(p);if(m)return{use:Math.ceil(m[1]/3),why:`c.${m[1]} lies in residue ${Math.ceil(m[1]/3)}.`};
+  m=/^(?:p\.)?\(?(?:[A-Z][a-z]{2}|[A-Z])(\d+)/.exec(p);if(m)return{use:+m[1],why:'Type the residue number only.'};
+  if(/^-\d/.test(p))return{why:'Negative numbers cannot be selected.'};
+  return{why:'Type residue numbers, such as 58, 87 or 20-25.'}}
+function checkBoxes(){
+  let wrong='';
+  for(const [id,name] of Object.entries(BOXES)){
+    const box=$('#'+id);let out=$('#'+id+'_fix');
+    if(!out){box.insertAdjacentHTML('afterend',`<div class="fix" id="${id}_fix" aria-live="polite"></div>`);out=$('#'+id+'_fix')}
+    const r=readResidues(box.value);box.classList.toggle('invalid',!!r.bad);box.setAttribute('aria-invalid',!!r.bad);
+    out.className='fix '+(r.bad?'bad':'good');
+    // lining up needs at least 10 residues
+    if(id==='fr'&&!r.bad&&r.n>0&&r.n<10){wrong=wrong||name;box.classList.add('invalid');out.className='fix bad';out.textContent=`Choose at least 10 residues (${r.n} now).`;box.closest('details')&&(box.closest('details').open=true);continue}
+    if(!r.bad){out.textContent=r.n?`\u2713 ${r.n} residue${r.n>1?'s':''}`:'';continue}
+    wrong=wrong||name;const s=suggest(r.bad);
+    out.innerHTML=`"${esc(r.bad)}" is not a residue number. ${esc(s.why)}${s.use?`<button type="button" class="sec">Use ${s.use}</button>`:''}`;
+    if(s.use)out.querySelector('button').onclick=()=>{box.value=joinRanges(box.value).replace(r.bad,s.use);refreshFiles()};
+    const d=box.closest('details');if(d)d.open=true}
+  return wrong}
+Object.keys(BOXES).forEach(id=>$('#'+id).addEventListener('input',refreshFiles));
+[['rm1','rz'],['rm2','cz']].forEach(([b,i])=>$('#'+b).onclick=e=>{e.preventDefault();e.stopPropagation();$('#'+i).value='';refreshFiles()});
 ['rz','cz'].forEach(id=>$('#'+id).onchange=refreshFiles);
 [['dz1','rz'],['dz2','cz']].forEach(([z,i])=>{const el=$('#'+z);
   el.ondragover=e=>{e.preventDefault();el.classList.add('over')};el.ondragleave=()=>el.classList.remove('over');
-  el.ondrop=e=>{e.preventDefault();el.classList.remove('over');const fs=[...e.dataTransfer.files].filter(f=>/\.(zip|cif|mmcif|pdb|ent|json|npy|npz|pkl)$/i.test(f.name));if(!fs.length)return;
+  el.ondrop=e=>{e.preventDefault();el.classList.remove('over');const fs=[...e.dataTransfer.files].filter(f=>/\.(zip|cif|mmcif|pdb|ent|json|npy|npz|pkl)$/i.test(f.name));
+    $('#cmpErr').innerHTML=fs.length<e.dataTransfer.files.length?'<div class="err">Only AlphaFold zips, .cif, .pdb and PAE files can be used here.</div>':'';if(!fs.length)return;
     const dt=new DataTransfer();fs.forEach(f=>dt.items.add(f));$('#'+i).files=dt.files;refreshFiles()}});
 addEventListener('dragover',e=>e.preventDefault());addEventListener('drop',e=>e.preventDefault());
+refreshFiles();
 $('#goCmp').onclick=()=>runAll();
 /* step 2: run */
 const post=fd=>fetch('api/compare',{method:'POST',body:fd}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);return j.job});
 const wait=(id,label)=>new Promise((ok,bad)=>{const t0=Date.now();const iv=setInterval(async()=>{const s=await (await fetch('api/job/'+id)).json();$('#cmpMsg').textContent=`${label} ${Math.round((Date.now()-t0)/1000)} s`;if(s.status==='done'){clearInterval(iv);ok(s.summary)}else if(s.status==='error'){clearInterval(iv);bad(new Error(s.error))}},150)});
 async function runAll(){
-  $('#cmpErr').innerHTML='';const rz=side('rz')[0],cz=side('cz');
-  if(!rz||!cz.length)return;
-  $('#goCmp').disabled=true;$('#goCmp').textContent='Working...';const out=[];let refJob='';
+  if(RUNNING)return;
+  $('#cmpErr').innerHTML='';const demo=isDemo(),rz=side('rz')[0],cz=demo?[null]:side('cz');
+  if(!demo&&(!rz||!cz.length))return;
+  RUNNING=true;$('#goCmp').disabled=true;$('#goCmp').textContent='Working...';const out=[];let refJob='';
   try{for(let i=0;i<cz.length;i++){
     const fd=new FormData();Object.entries(params()).forEach(([k,v])=>fd.append(k,v));
     const put=(k,g)=>{fd.append(k+'_zip',g.s);fd.append(k+'_name',g.s.name);if(g.p)fd.append(k+'_pae',g.p)};
-    if(refJob)fd.append('ref_from',refJob);else put('ref',rz);put('case',cz[i]);
+    if(demo)fd.append('example','1');else{if(refJob)fd.append('ref_from',refJob);else put('ref',rz);put('case',cz[i])}
     const id=await post(fd);if(!refJob)refJob=id;
     const S=await wait(id,`Case ${i+1} of ${cz.length}...`);out.push({id,S})}
   }catch(e){fail(e.message);if(!out.length)return}
@@ -175,35 +268,39 @@ async function rerun(id,extra){
   try{const fd=new FormData();Object.entries(params(extra)).forEach(([k,v])=>fd.append(k,v));fd.append('from_job',id);
     $('#res').insertAdjacentHTML('afterbegin','<div class="note" id="redraw">Redrawing...</div>');
     const nid=await post(fd);const S=await wait(nid,'Redrawing...');showAll([{id:nid,S}])}catch(e){$('#redraw')&&$('#redraw').remove();fail(e.message)}}
-function fail(m){go(2);$('#goCmp').disabled=false;$('#goCmp').textContent='Compare';refreshFiles();$('#cmpMsg').textContent='';$('#cmpErr').innerHTML=`<div class="err">${esc(m)}</div>`}
+function fail(m){RUNNING=false;go(2);$('#goCmp').disabled=false;$('#goCmp').textContent='Compare';refreshFiles();$('#cmpMsg').textContent='';$('#cmpErr').innerHTML=`<div class="err">${esc(m)}</div>`}
 /* step 3: results */
 const f2=x=>x==null?'-':(+x).toFixed(2);
 const ssw=c=>c==='H'?'helix':c==='E'?'strand':'loop';
-function verdict(S){const s=S.stats;
-  const level=s.rmsd_all_aligned<2?'very similar to':s.rmsd_all_aligned<4?'slightly different from':'clearly different from';
-  return `The case is <b>${level}</b> the reference. Check the noise level under Quality.`}
+/* the limit and the reference-model spread under each value; the user judges, there is no verdict */
+function ref_(L,lim,noise,show){
+  if(!L||L.fraction_over_2a==null)return '';
+  if(lim==null)return '<small>no published limit</small>';
+  return `<small>limit ${show(lim)}<br>${noise==null?'no other reference model':'reference models up to '+show(noise)}</small>`}
 function showAll(L){
+  RUNNING=false;
   $('#goCmp').textContent='Compare';refreshFiles();$('#cmpMsg').textContent='';
   let h='';
   if(L.length>1){h+=`<h2>Results</h2><div class="cases">${L.map((x,i)=>`<button class="${i?'':'on'}" onclick="pick('${x.id}',this)">${esc(x.S.case)}</button>`).join('')}</div>
-  <table><tr><th>Case</th><th>RMSD (&Aring;)</th><th>Median (&Aring;)</th><th>&gt; 5 &Aring;</th><th>lDDT</th></tr>${L.map(x=>`<tr><td>${esc(x.S.case)}</td><td>${f2(x.S.stats.rmsd_all_aligned)}</td><td>${f2(x.S.stats.median_distance)}</td><td>${(100*x.S.stats.fraction_over_5a).toFixed(0)}%</td><td>${f2(x.S.stats.lddt_ca)}</td></tr>`).join('')}</table>`}
+  <table><tr><th>Case</th><th>RMSD (&Aring;)</th><th>Median (&Aring;)</th><th>&gt; 2 &Aring;</th><th>lDDT</th></tr>${L.map(x=>`<tr><td>${esc(x.S.case)}</td><td>${val_(f2(x.S.stats.rmsd_all_aligned),'rmsd',x.S.limits?.rmsd,over(x.S.stats.rmsd_all_aligned,x.S.limits?.rmsd),x.S.limits?.model_noise_rmsd,x.S.stats.rmsd_all_aligned)}</td><td>${val_(f2(x.S.stats.median_distance),'median')}</td><td>${val_(x.S.stats.fraction_over_2a==null?'-':(100*x.S.stats.fraction_over_2a).toFixed(0)+'%','frac2',x.S.limits?.fraction_over_2a,over(x.S.stats.fraction_over_2a,x.S.limits?.fraction_over_2a),x.S.limits?.model_noise_fraction,x.S.stats.fraction_over_2a)}</td><td>${val_(f2(x.S.stats.lddt_ca),'lddt')}</td></tr>`).join('')}</table>`}
   h+=L.map((x,i)=>caseHtml(x.id,x.S,i===0)).join('');
   $('#res').innerHTML=h;HAVE=true;go(3);L.forEach(x=>initViewer(x.id));loadHist()}
 function pick(id,btn){document.querySelectorAll('.cases button').forEach(b=>b.classList.toggle('on',b===btn));document.querySelectorAll('.case').forEach(c=>c.classList.toggle('on',c.id==='c'+id))}
 function sub(id,n){document.querySelectorAll(`#c${id} .subtabs button`).forEach((b,i)=>b.classList.toggle('on',i===n));document.querySelectorAll(`#c${id} .pane`).forEach((p,i)=>p.classList.toggle('on',i===n));if(n===2&&window['draw_'+id])window['draw_'+id]()}
 function caseHtml(id,S,first){
-  const s=S.stats,pct=x=>(100*x).toFixed(0)+'%';
+  const s=S.stats,pct=x=>(100*x).toFixed(x<0.1&&x>0?1:0)+'%',L=S.limits||{};
   const figs=[['overlay','Reference and case'],['distance_map','Distance to reference'],['confidence_map','Case confidence (pLDDT)'],['distance_profile','Distance along the sequence']].filter(f=>f[0]!=='confidence_map'||S.has_plddt!==false);
   return `<div class="case${first?' on':''}" id="c${id}"><h3 style="margin-top:6px">${esc(S.case)}</h3>
-  <div class="tiles"><div class="tile"><b>${f2(s.rmsd_all_aligned)} &Aring;</b><span>RMSD</span></div><div class="tile"><b>${f2(s.median_distance)} &Aring;</b><span>median shift</span></div>
-  <div class="tile"><b>${pct(s.fraction_over_5a)}</b><span>moved over 5 &Aring;</span></div><div class="tile"><b>${f2(s.lddt_ca)}</b><span>lDDT (1 = identical)</span></div></div>
-  <div class="verdict">${verdict(S)}</div>
+  <div class="tiles"><div class="tile"><b>${val_(f2(s.rmsd_all_aligned)+' &Aring;','rmsd',L.rmsd,over(s.rmsd_all_aligned,L.rmsd),L.model_noise_rmsd,s.rmsd_all_aligned)}</b><span>RMSD</span>${ref_(S.limits,L.rmsd,L.model_noise_rmsd,x=>(+x).toFixed(2)+' &Aring;')}</div><div class="tile"><b>${val_(f2(s.median_distance)+' &Aring;','median')}</b><span>median shift</span>${ref_(S.limits)}</div>
+  <div class="tile"><b>${val_(s.fraction_over_2a==null?'-':pct(s.fraction_over_2a),'frac2',L.fraction_over_2a,over(s.fraction_over_2a,L.fraction_over_2a),L.model_noise_fraction,s.fraction_over_2a)}</b><span>moved over 2 &Aring;</span>${ref_(S.limits,L.fraction_over_2a,L.model_noise_fraction,pct)}</div><div class="tile"><b>${val_(f2(s.lddt_ca),'lddt')}</b><span>lDDT (1 = identical)</span>${ref_(S.limits)}</div></div>
+  ${S.limits?.fraction_over_2a==null?'<p class="key">Run this comparison again to check the values against the limits.</p>':'<p class="key"><span><i></i>past the limit</span><span><i class="n"></i>past the limit, within reference spread</span><span>Click a value for its source</span></p>'}
+  ${diffTable(S.changes)}
   <div class="subtabs"><button class="on" onclick="sub('${id}',0)">Figures</button><button onclick="sub('${id}',1)">Regions</button><button onclick="sub('${id}',2)">Rotate</button><button onclick="sub('${id}',3)">Residues</button><button onclick="sub('${id}',4)">Quality</button></div>
-  <div class="pane on"><div class="figs">${figs.map(f=>`<figure><img src="runs/${id}/${f[0]}.jpeg" alt="${f[1]}"><figcaption>${f[1]}</figcaption><a href="runs/${id}/${f[0]}.jpeg" download="${f[0]}.jpeg"><button class="sec">Download JPEG</button></a></figure>`).join('')}</div>
+  <div class="pane on"><label style="font-weight:400" title="Color the changed residues and write their HGVS names on the figures."><input type="checkbox" ${val('ann')?'checked':''} onchange="$('#ann').checked=this.checked;rerun('${id}',{})"> Annotate sequence changes on the figures</label><div class="figs">${figs.map(f=>`<figure><img src="runs/${id}/${f[0]}.jpeg" alt="${f[1]}"><figcaption>${f[1]}</figcaption><a href="runs/${id}/${f[0]}.jpeg" download="${f[0]}.jpeg"><button class="sec">Download JPEG</button></a></figure>`).join('')}</div>
   <div class="act"><a href="runs/${id}/residue_distances.csv" download><button class="sec">Distance table (CSV)</button></a></div>
   <details><summary>Summary</summary><ul>${S.plain.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></details></div>
   <div class="pane"><table><tr><th>Reference</th><th>Case</th><th>Residues</th><th>RMSD alone (&Aring;)</th><th>RMSD now (&Aring;)</th><th></th></tr>
-  ${S.blocks.map(b=>`<tr><td>${b.ref_start}-${b.ref_end}</td><td>${b.case_start}-${b.case_end}</td><td>${b.n}</td><td>${f2(b.rmsd_local_fit)}</td><td>${f2(b.rmsd_global_fit)}</td><td><button class="sec" onclick="$('#fr').value='${b.ref_start}-${b.ref_end}';rerun('${id}',{fit_region:'${b.ref_start}-${b.ref_end}'})">Align on this</button></td></tr>`).join('')}</table>
+  ${S.blocks.map(b=>`<tr><td>${b.ref_start}-${b.ref_end}</td><td>${b.case_start}-${b.case_end}</td><td>${b.n}</td><td>${val_(f2(b.rmsd_local_fit),'rmsd',L.rmsd,over(b.rmsd_local_fit,L.rmsd))}</td><td>${val_(f2(b.rmsd_global_fit),'rmsd',L.rmsd,over(b.rmsd_global_fit,L.rmsd))}</td><td><button class="sec" onclick="$('#fr').value='${b.ref_start}-${b.ref_end}';rerun('${id}',{fit_region:'${b.ref_start}-${b.ref_end}'})">Align on this</button></td></tr>`).join('')}</table>
   <div class="act"><button class="sec" onclick="$('#fr').value='';rerun('${id}',{fit_region:''})">Automatic alignment</button></div></div>
   <div class="pane"><div class="tools"><select id="vk${id}"><option value="overlay">Reference and case</option><option value="distance">Distance</option><option value="plddt">Confidence</option></select>
   <button class="sec" title="The starting view" onclick="viewFace('${id}',0,0)">Front</button><button class="sec" title="Turned a quarter about the vertical axis" onclick="viewFace('${id}',-90,0)">Side</button><button class="sec" title="Seen from above" onclick="viewFace('${id}',0,-90)">Top</button>
@@ -212,12 +309,12 @@ function caseHtml(id,S,first){
   <button class="sec" title="Saves this view with the empty margins cut off" onclick="dlView('${id}')">Download JPEG</button><button class="sec" title="Redraws the structure figures from this view" onclick="rerun('${id}',{})">Use in figures</button></div>
   <div class="hint" style="margin-bottom:8px">Drag to rotate. Hold Shift and drag around the middle to roll.</div>
   <div class="viewer" id="vw${id}"><img id="vi${id}" width="640" alt="structure"></div></div>
-  <div class="pane">${S.marked&&S.marked.length?`<h4>Marked residues</h4><table><tr><th>Reference</th><th>Case</th><th>Moved (&Aring;)</th><th>lDDT</th><th>pLDDT ref / case</th><th></th></tr>${S.marked.map(m=>`<tr><td>${m.ref_aa}${m.ref_resi}</td><td>${m.case_aa?m.case_aa+m.case_resi:'-'}</td><td>${f2(m.distance)}</td><td>${f2(m.lddt_ca)}</td><td>${m.ref_plddt.toFixed(0)} / ${m.case_plddt==null?'-':m.case_plddt.toFixed(0)}</td><td>${esc(m.note)}</td></tr>`).join('')}</table>`:'<p class="hint">No residues marked (Options in step 2).</p>'}
+  <div class="pane">${S.marked&&S.marked.length?`<h4>Marked residues</h4><table><tr><th>Reference</th><th>Case</th><th>Moved (&Aring;)</th><th>lDDT</th><th>pLDDT ref / case</th><th></th></tr>${S.marked.map(m=>`<tr><td>${m.ref_aa}${m.ref_resi}</td><td>${m.case_aa?m.case_aa+m.case_resi:'-'}</td><td>${val_(f2(m.distance),'rshift',L.residue_shift,over(m.distance,L.residue_shift))}</td><td>${val_(f2(m.lddt_ca),'rlddt')}</td><td>${val_(m.ref_plddt.toFixed(0),'plddt')} / ${m.case_plddt==null?'-':val_(m.case_plddt.toFixed(0),'plddt')}</td><td>${esc(m.note)}</td></tr>`).join('')}</table>`:'<p class="hint">No residues marked (Options in step 2).</p>'}
   ${S.ss_changes&&S.ss_changes.length?`<h4>Helix and strand changes</h4><table><tr><th>Reference</th><th>Reference</th><th>Case</th></tr>${S.ss_changes.map(c=>`<tr><td>${c.ref_start}-${c.ref_end}</td><td>${ssw(c.from)}</td><td>${ssw(c.to)}</td></tr>`).join('')}</table>`:'<p class="hint">No helix or strand changed.</p>'}</div>
   <div class="pane"><table><tr><th></th><th>Reference</th><th>Case</th></tr>
   <tr><td>Ranking score</td><td>${f2(s.ref_ranking_score)}</td><td>${f2(s.case_ranking_score)}</td></tr>
   <tr><td>pTM</td><td>${f2(s.ref_ptm)}</td><td>${f2(s.case_ptm)}</td></tr>
-  <tr><td>Mean pLDDT</td><td>${f2(s.ref_mean_plddt)}</td><td>${f2(s.case_mean_plddt)}</td></tr></table>
+  <tr><td>Mean pLDDT</td><td>${val_(f2(s.ref_mean_plddt),'plddt')}</td><td>${val_(f2(s.case_mean_plddt),'plddt')}</td></tr></table>
   <h4>Noise between AlphaFold's own models</h4><p class="hint">A difference counts only if it is clearly larger than these.</p>
   <table><tr><th>Comparison</th><th>RMSD (&Aring;)</th><th>Median (&Aring;)</th></tr>
   ${S.robustness.map(r=>`<tr><td>${esc(r.comparison)}</td><td>${f2(r.rmsd_all_aligned)}</td><td>${f2(r.median_distance)}</td></tr>`).join('')}</table></div></div>`}
@@ -307,9 +404,10 @@ const viewFace=(id,yaw,pitch)=>{VIEW={...VIEW,yaw,pitch,roll:0};window['step_'+i
 const viewReset=id=>{VIEW={...HOME_VIEW};window['step_'+id]()};
 /* step 4: history */
 async function loadHist(){try{const L=await (await fetch('api/history')).json();
-  $('#histOut').innerHTML=L.length?`<table><tr><th>Time</th><th>Reference</th><th>Case</th><th>RMSD (&Aring;)</th><th></th></tr>${L.map(x=>`<tr><td>${new Date(x.time*1000).toLocaleTimeString()}</td><td>${esc(x.reference)}</td><td>${esc(x.case)}</td><td>${f2(x.rmsd_all)}</td><td><button class="sec" onclick="openRun('${x.id}')">Open</button></td></tr>`).join('')}</table>`:'<p class="hint">Nothing yet.</p>'}catch(_){}}
+  $('#histOut').innerHTML=L.length?`<table><tr><th>Time</th><th>Reference</th><th>Case</th><th>RMSD (&Aring;)</th><th></th></tr>${L.map(x=>`<tr><td>${new Date(x.time*1000).toLocaleTimeString()}</td><td>${esc(x.reference)}</td><td>${esc(x.case)}</td><td>${val_(f2(x.rmsd_all),'rmsd',x.rmsd_limit,over(x.rmsd_all,x.rmsd_limit),x.rmsd_noise,x.rmsd_all)}</td><td><button class="sec" onclick="openRun('${x.id}')">Open</button></td></tr>`).join('')}</table>`:'<p class="hint">Nothing yet.</p>'}catch(_){}}
 async function openRun(id){const s=await (await fetch('api/job/'+id)).json();if(s.status!=='done')return;
   if(s.params)Object.entries({fit_region:'fr',focus:'fo',min_plddt:'plddt',chains:'ch',cutoff:'cut',cap:'cap',pairing:'pair',view:'vw',mark:'mk'}).forEach(([k,e])=>setVal(e,s.params[k]));
+  setVal('ann',s.params?.annot!=='0');
   if(s.params)VIEW=Object.fromEntries(Object.entries(HOME_VIEW).map(([k,d])=>[k,+(s.params[k]??d)]));
   showAll([{id,S:s.summary}])}
 loadHist();go(2);

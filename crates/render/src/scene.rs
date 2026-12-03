@@ -2,14 +2,22 @@
 
 use crate::raster::*;
 use crate::ribbon::{assign_ss, sections, sweep};
-use psplot_core::compare::Comparison;
+use psplot_core::compare::{sequence_changes, Comparison, SeqChange};
 
-pub const REF: [u8; 3] = [0xBD, 0xBD, 0xBD];
-pub const REF_DARK: [u8; 3] = [0x4D, 0x4D, 0x4D];
-pub const CASE: [u8; 3] = [0xE6, 0x9F, 0x00];
-pub const EXTRA: [u8; 3] = [0xD5, 0x5E, 0x00];
-pub const JUNCTION: [u8; 3] = [0x00, 0x72, 0xB2];
+/// Overlay: the reference is translucent blue (solid where the case has no counterpart), the case solid gray.
+pub const REF: [u8; 3] = [0x00, 0x72, 0xB2];
+pub const REF_ALPHA: f32 = 0.35;
+/// Distance and confidence figures: a faded gray reference, so that it cannot be read as a value of the color scale.
+pub const REF_GRAY: [u8; 3] = [0xD9, 0xD9, 0xD9];
+pub const REF_GRAY_ALPHA: f32 = 0.5;
+pub const CASE: [u8; 3] = [0xBD, 0xBD, 0xBD];
+/// Opacity of case residues that were not used to line up the structures.
+pub const CASE_FAINT: f32 = 0.5;
+pub const EXTRA: [u8; 3] = [0xE6, 0x9F, 0x00];
+pub const JUNCTION: [u8; 3] = [0xCC, 0x79, 0xA7];
 pub const MARK: [u8; 3] = [0x00, 0x9E, 0x73];
+/// Residues whose sequence differs between the reference and the case.
+pub const VARIANT: [u8; 3] = [0xD5, 0x5E, 0x00];
 pub const UNALIGNED: [u8; 3] = [0x75, 0x75, 0x75];
 pub const FAINT: f32 = 0.28;
 /// Empty margin around the structure in Angstrom.
@@ -54,6 +62,8 @@ pub struct Style {
     pub view: u8,
     /// Reference residues (1-based) to mark with green spheres.
     pub marks: Vec<usize>,
+    /// Color and name the sequence changes on the figures.
+    pub annotate: bool,
     /// Reference residues (1-based) to zoom on; the rest is faded. Empty = whole protein.
     pub focus: Vec<usize>,
     /// Also make the confidence (pLDDT) figure.
@@ -75,6 +85,7 @@ impl Default for Style {
             cap: 10.0,
             view: 0,
             marks: vec![],
+            annotate: true,
             focus: vec![],
             plddt_panel: true,
             yaw: 0.0,
@@ -304,7 +315,7 @@ fn fit_camera(axes: [V3; 3], center: V3, pts: &[V3], width: usize, zoom: f32) ->
 }
 
 impl Camera {
-    fn project(&self, p: V3, ss: f32) -> V3 {
+    pub(crate) fn project(&self, p: V3, ss: f32) -> V3 {
         let d = sub(p, self.center);
         let s = self.scale * ss;
         let x = (dot(self.axes[0], d) - self.minxy[0]) * s;
@@ -344,8 +355,9 @@ fn chains(c: &Comparison, kind: Kind, st: &Style) -> (Chain, Chain) {
     let cap = st.cap;
     let ref_ca: Vec<V3> = c.ref_model.ca.iter().map(|p| v3(*p)).collect();
     let case_ca: Vec<V3> = c.case_fit.iter().map(|p| v3(*p)).collect();
-    let mut ref_col = vec![REF; ref_ca.len()];
-    let mut ref_alpha = vec![1.0f32; ref_ca.len()];
+    let overlay = kind == Kind::Overlay;
+    let mut ref_col = vec![if overlay { REF } else { REF_GRAY }; ref_ca.len()];
+    let mut ref_alpha = vec![if overlay { REF_ALPHA } else { REF_GRAY_ALPHA }; ref_ca.len()];
     let mut case_col = vec![CASE; case_ca.len()];
     let mut case_alpha = vec![1.0f32; case_ca.len()];
     let mut aligned_ref = vec![false; ref_ca.len()];
@@ -364,15 +376,12 @@ fn chains(c: &Comparison, kind: Kind, st: &Style) -> (Chain, Chain) {
             case_col[j] = viridis(c.case_model.plddt[j] / 100.0);
         }
         if !c.in_fit[k] && kind == Kind::Overlay {
-            case_alpha[j] = FAINT;
+            case_alpha[j] = CASE_FAINT;
         }
     }
     for i in 0..ref_ca.len() {
-        if !aligned_ref[i] && kind == Kind::Overlay {
-            ref_col[i] = REF_DARK;
-        }
-        if kind != Kind::Overlay {
-            ref_alpha[i] = 0.35;
+        if !aligned_ref[i] && overlay {
+            ref_alpha[i] = 1.0;
         }
     }
     for j in 0..case_ca.len() {
@@ -385,6 +394,21 @@ fn chains(c: &Comparison, kind: Kind, st: &Style) -> (Chain, Chain) {
         for j in 0..case_ca.len() {
             case_col[j] = viridis(c.case_model.plddt[j] / 100.0);
             case_alpha[j] = 1.0;
+        }
+    }
+    if kind == Kind::Overlay {
+        // new or substituted case residues; for a pure deletion, the lost reference residues
+        for change in shown_changes(c, st) {
+            for &j in &change.case_res {
+                case_col[j] = VARIANT;
+                case_alpha[j] = 1.0;
+            }
+            if change.case_res.is_empty() {
+                for &i in &change.ref_res {
+                    ref_col[i] = VARIANT;
+                    ref_alpha[i] = 1.0;
+                }
+            }
         }
     }
     if let Some((fr, fc)) = focus_mask(c, &st.focus) {
@@ -416,7 +440,8 @@ fn chains(c: &Comparison, kind: Kind, st: &Style) -> (Chain, Chain) {
 }
 
 /// Draw a chain's ribbon into the frame. `translucent` selects which pass.
-fn draw_chain(f: &mut Frame, cam: &Camera, ch: &Chain, ss: f32, translucent: bool) {
+/// `lift` moves the chain toward the viewer (Angstrom, depth only), so that it wins where two chains coincide.
+fn draw_chain(f: &mut Frame, cam: &Camera, ch: &Chain, ss: f32, translucent: bool, lift: f32) {
     let mut list: Vec<Tri> = Vec::new();
     let sst = assign_ss(&ch.ca, &ch.breaks);
     let secs = sections(&ch.ca, &ch.breaks, &sst, 8);
@@ -427,9 +452,14 @@ fn draw_chain(f: &mut Frame, cam: &Camera, ch: &Chain, ss: f32, translucent: boo
                 return;
             }
             let col = ch.col[res.min(ch.col.len() - 1)];
-            let v = |k: usize| Vert {
-                p: cam.project(p[k], ss),
-                n: cam.dir(n[k]),
+            // a changed stretch wins over the reference where the two coincide
+            let front = if col == VARIANT { 1.5 } else { lift } * cam.scale * ss;
+            let v = |k: usize| {
+                let q = cam.project(p[k], ss);
+                Vert {
+                    p: [q[0], q[1], q[2] + front],
+                    n: cam.dir(n[k]),
+                }
             };
             list.push(Tri {
                 v: [v(0), v(1), v(2)],
@@ -448,6 +478,12 @@ pub struct Marks {
     pub mark_case: Vec<usize>,
 }
 
+/// Missing reference residues `a..=b` (1-based) have a residue of their own chain on both sides.
+pub fn inside_chain(c: &Comparison, a: usize, b: usize) -> bool {
+    let chain = &c.ref_model.chain;
+    a > 1 && b < c.ref_seq.len() && chain[a - 2..=b].iter().all(|x| *x == chain[a - 2])
+}
+
 pub fn marks(c: &Comparison, user_marks: &[usize]) -> Marks {
     let mut m = Marks {
         flank_ref: vec![],
@@ -457,7 +493,7 @@ pub fn marks(c: &Comparison, user_marks: &[usize]) -> Marks {
     };
     let map: std::collections::HashMap<usize, usize> = c.pairs.iter().cloned().collect();
     for &(a, b) in &c.missing_in_case {
-        if a > 1 && b < c.ref_seq.len() {
+        if inside_chain(c, a, b) {
             for r in [a - 2, b] {
                 m.flank_ref.push(r);
                 if let Some(&j) = map.get(&r) {
@@ -477,6 +513,30 @@ pub fn marks(c: &Comparison, user_marks: &[usize]) -> Marks {
     m
 }
 
+/// The sequence changes to draw: none if the annotation is switched off.
+pub fn shown_changes(c: &Comparison, st: &Style) -> Vec<SeqChange> {
+    if st.annotate {
+        sequence_changes(c)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Name of every sequence change and the point of the structure its label points to: the middle changed case
+/// residue, or for a deletion the middle lost reference residue.
+pub fn change_anchors(c: &Comparison, st: &Style) -> Vec<(String, V3)> {
+    shown_changes(c, st)
+        .into_iter()
+        .map(|x| {
+            let p = match x.case_res.get(x.case_res.len() / 2) {
+                Some(&j) => c.case_fit[j],
+                None => c.ref_model.ca[x.ref_res[x.ref_res.len() / 2]],
+            };
+            (x.label, v3(p))
+        })
+        .collect()
+}
+
 pub fn render(c: &Comparison, cam: &Camera, kind: Kind, st: &Style) -> Image {
     let user_marks = &st.marks[..];
     // 2x supersampling up to 300 dpi; at higher resolution the pixels are already fine enough
@@ -486,11 +546,13 @@ pub fn render(c: &Comparison, cam: &Camera, kind: Kind, st: &Style) -> Image {
     let mut f = Frame::new(cam.w * ss, cam.h * ss);
     let (rc, cc) = chains(c, kind, st);
     // opaque pass, then outlines and ambient occlusion, then translucent parts
-    draw_chain(&mut f, cam, &rc, ssf, false);
-    draw_chain(&mut f, cam, &cc, ssf, false);
+    // the case is the subject of the picture: where it coincides with the reference, the case shows
+    let lift = if kind == Kind::Overlay { 0.8 } else { 0.0 };
+    draw_chain(&mut f, cam, &rc, ssf, false, 0.0);
+    draw_chain(&mut f, cam, &cc, ssf, false, lift);
     f.post(cam.scale * ssf, 1.6 * ssf * kk);
-    draw_chain(&mut f, cam, &rc, ssf, true);
-    draw_chain(&mut f, cam, &cc, ssf, true);
+    draw_chain(&mut f, cam, &rc, ssf, true, 0.0);
+    draw_chain(&mut f, cam, &cc, ssf, true, lift);
     if kind == Kind::Overlay {
         let m = marks(c, user_marks);
         let r = 1.15 * cam.scale * ssf;
@@ -504,8 +566,20 @@ pub fn render(c: &Comparison, cam: &Camera, kind: Kind, st: &Style) -> Image {
         };
         sph(&mut f, &rc.ca, &m.flank_ref, JUNCTION);
         sph(&mut f, &cc.ca, &m.flank_case, CASE);
+        // a change of up to three residues is too small to see as a ribbon color alone
+        // drawn last and in front of everything, so that it cannot be hidden
         sph(&mut f, &rc.ca, &m.mark_ref, MARK);
         sph(&mut f, &cc.ca, &m.mark_case, MARK);
+        for change in shown_changes(c, st) {
+            if change.case_res.len() > 3 {
+                continue;
+            }
+            for &j in &change.case_res {
+                let p = cam.project(cc.ca[j], ssf);
+                let at = [p[0], p[1], p[2] + 1000.0 * cam.scale * ssf];
+                f.sphere(at, 1.6 * cam.scale * ssf, VARIANT, 1.0);
+            }
+        }
     }
     if ss == 1 {
         f.img

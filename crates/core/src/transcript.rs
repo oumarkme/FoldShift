@@ -1,4 +1,4 @@
-//! RefSeq transcripts from NCBI (GenBank flat file, cached on disk) and user-pasted sequences.
+//! NCBI RefSeq and Ensembl transcripts (cached on disk) and user-pasted sequences.
 
 use crate::variants::{translate, Transcript, VariantError};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,9 @@ pub fn parse_genbank(text: &str) -> Result<Transcript, VariantError> {
                         if loc.contains("join") || loc.contains("complement") {
                             return err("This transcript has a complex CDS location (join or complement), which is not supported.");
                         }
-                        let loc = loc.replace(['<', '>'], "");
+                        if loc.contains(['<', '>']) {
+                            return err("The coding sequence of this record is incomplete, so variants cannot be placed on it reliably.");
+                        }
                         let mut it = loc.split("..");
                         let a: usize = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
                         let b: usize = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -96,6 +98,9 @@ pub fn parse_genbank(text: &str) -> Result<Transcript, VariantError> {
             _ => {}
         }
     }
+    if !text.lines().any(|l| l.trim_end() == "//") {
+        return err("The downloaded record is cut off. Try again.");
+    }
     let Some((s, e)) = cds else {
         return err("This transcript has no CDS (non-coding RNA).");
     };
@@ -113,41 +118,46 @@ pub fn parse_genbank(text: &str) -> Result<Transcript, VariantError> {
     })
 }
 
+/// NCBI RefSeq mRNA accession, such as NM_000558.5 or NM_000558.
 pub fn is_accession(s: &str) -> bool {
-    let (head, ver) = match s.split_once('.') {
+    let (head, version) = match s.split_once('.') {
         Some((h, v)) => (h, Some(v)),
         None => (s, None),
     };
-    let ok_ver = ver.is_none_or(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
-    let prefix = ["NM_", "NR_", "XM_", "XR_"]
-        .iter()
-        .find(|p| head.starts_with(**p));
-    prefix.is_some_and(|p| {
-        let d = &head[p.len()..];
-        !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
-    }) && ok_ver
+    head.strip_prefix("NM_").is_some_and(digits) && version.is_none_or(digits)
 }
 
-fn agent(connect: u64, total: u64) -> ureq::Agent {
+/// One client for every lookup, so that a connection is made once and used again: setting up a connection can take
+/// longer than all the requests on it (1.7 s to Ensembl from Taiwan).
+fn agent() -> ureq::Agent {
+    use std::sync::OnceLock;
     use std::time::Duration;
-    let b = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(connect)))
-        .timeout_global(Some(Duration::from_secs(total)));
-    // Windows and macOS: the operating system's TLS (only that provider is compiled in; the
-    // default provider would panic). Linux (development): rustls.
-    #[cfg(any(windows, target_os = "macos"))]
-    let b = b.tls_config(
-        ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::NativeTls)
-            .build(),
-    );
-    b.build().into()
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let b = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(6)))
+                .timeout_global(Some(Duration::from_secs(20)))
+                .max_idle_connections(8)
+                .max_idle_connections_per_host(4)
+                .max_idle_age(Duration::from_secs(120));
+            // Windows and macOS: the operating system's TLS (only that provider is compiled in; the
+            // default provider would panic). Linux (development): rustls.
+            #[cfg(any(windows, target_os = "macos"))]
+            let b = b.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            );
+            b.build().into()
+        })
+        .clone()
 }
 
-/// First source: the NCBI Datasets API (CDS range from the transcript report, mRNA from the gene's FASTA).
+/// Backup source for NM_ IDs: the NCBI Datasets API (CDS range from the transcript report, mRNA from the gene's FASTA).
 fn datasets(accession: &str) -> Result<Transcript, String> {
     use std::io::Read;
-    let a = agent(6, 15);
+    let a = agent();
     let base = "https://api.ncbi.nlm.nih.gov/datasets/v2/gene";
     let rep: serde_json::Value = serde_json::from_str(
         &a.get(&format!("{base}/accession/{accession}/product_report"))
@@ -202,6 +212,12 @@ fn datasets(accession: &str) -> Result<Transcript, String> {
         return Err("sequence missing or shorter than the CDS".into());
     }
     let (protein, _) = translate(&mrna, b - 1);
+    if !protein.starts_with('M') {
+        return Err("a start codon other than ATG (the GenBank record is needed)".into());
+    }
+    if !whole(&protein, b - 1, e) {
+        return Err("a stop codon inside the CDS (selenocysteine or a frameshifted CDS)".into());
+    }
     let name = t["name"].as_str().unwrap_or("");
     Ok(Transcript {
         accession: accession.to_string(),
@@ -216,99 +232,173 @@ fn datasets(accession: &str) -> Result<Transcript, String> {
 
 fn download(accession: &str) -> Result<String, VariantError> {
     let url = format!(
-        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id={accession}&rettype=gb&retmode=text&tool=psplot"
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id={accession}&rettype=gb&retmode=text&tool=foldshift"
     );
-    let agent = agent(6, 20);
-    let mut last = String::new();
-    for _ in 0..1 {
-        match agent.get(&url).call() {
-            Ok(mut resp) => match resp.body_mut().read_to_string() {
-                Ok(t) => return Ok(t),
-                Err(e) => last = e.to_string(),
-            },
-            Err(e) => last = e.to_string(),
-        }
+    agent()
+        .get(&url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .map_err(|e| VariantError(e.to_string()))
+}
+
+/// What was typed in the ID box: the accession, and a variant if one was pasted with it. Reads copied forms such as
+/// `NM_001122955.4(BSCL2):c.974dup (p.Ile326fs)`, lower case, a missing underscore, and invisible characters.
+pub fn read_query(text: &str) -> (String, Option<String>) {
+    let clean: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'))
+        .collect();
+    let clean = clean.trim();
+    let end = clean
+        .find(|c: char| c.is_whitespace() || c == ':' || c == '(')
+        .unwrap_or(clean.len());
+    let mut id = clean[..end].to_ascii_uppercase();
+    if id
+        .strip_prefix("NM")
+        .is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        id.insert(2, '_');
     }
-    err(last)
+    // after the ID: a gene name in parentheses, then anything else is a variant (and is checked as one)
+    let mut rest = clean[end..].trim_start();
+    if rest.starts_with('(') && !rest.starts_with("(p.") && !rest.starts_with("(c.") {
+        rest = rest.split_once(')').map_or("", |x| x.1).trim_start();
+    }
+    let rest = rest.strip_prefix(':').unwrap_or(rest).trim();
+    (id, (!rest.is_empty()).then(|| rest.to_string()))
 }
 
-/// Ensembl transcript ID such as ENST00000320868 or ENST00000320868.7.
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Ensembl human transcript ID, such as ENST00000320868 or ENST00000320868.9.
 pub fn is_ensembl(s: &str) -> bool {
-    let h = s.split_once('.').map_or(s, |x| x.0);
-    h.len() == 15 && h.starts_with("ENST") && h[4..].bytes().all(|b| b.is_ascii_digit())
-}
-
-/// UniProt accession such as P69905 or P69905-2 (isoform).
-/// Official pattern: [OPQ][0-9][A-Z0-9]{3}[0-9] or [A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2}.
-pub fn is_uniprot(s: &str) -> bool {
-    let (h, iso) = match s.split_once('-') {
-        Some((h, i)) => (h, Some(i)),
+    let (head, version) = match s.split_once('.') {
+        Some((h, v)) => (h, Some(v)),
         None => (s, None),
     };
-    if iso.is_some_and(|i| i.is_empty() || !i.bytes().all(|c| c.is_ascii_digit())) {
-        return false;
-    }
-    let b = h.as_bytes();
-    let al = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
-    let grp = |x: &[u8]| x[0].is_ascii_uppercase() && al(x[1]) && al(x[2]) && x[3].is_ascii_digit();
-    if b.len() == 6 && matches!(b[0], b'O' | b'P' | b'Q') {
-        return b[1].is_ascii_digit() && b[2..5].iter().all(|&c| al(c)) && b[5].is_ascii_digit();
-    }
-    (b.len() == 6 || b.len() == 10)
-        && b[0].is_ascii_uppercase()
-        && !matches!(b[0], b'O' | b'P' | b'Q')
-        && b[1].is_ascii_digit()
-        && grp(&b[2..6])
-        && (b.len() == 6 || grp(&b[6..10]))
+    head.strip_prefix("ENST")
+        .is_some_and(|d| d.len() == 11 && digits(d))
+        && version.is_none_or(digits)
 }
 
-fn http_text(url: &str) -> Result<String, VariantError> {
-    agent(6, 20)
-        .get(url)
-        .call()
-        .map_err(|e| VariantError(format!("Could not reach the server ({e}). Check the internet connection or proxy, or paste the sequence instead.")))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| VariantError(format!("Could not read the answer ({e}).")))
+/// The server answered that there is no such record.
+fn not_found(error: &str) -> bool {
+    error.contains("status: 400") || error.contains("status: 404")
 }
 
-/// Ensembl REST: cDNA, CDS (located inside the cDNA) and the gene name of one transcript.
-fn ensembl(id: &str) -> Result<Transcript, VariantError> {
-    let seq = |t: &str| {
-        http_text(&format!(
-            "https://rest.ensembl.org/sequence/id/{id}?type={t};content-type=text/plain"
+/// The answer of `url`. A request that fails or has not answered after `patience` is sent once more, and the first good
+/// answer is used: single slow answers of the servers are common.
+fn fetch(url: String, patience: std::time::Duration) -> Result<String, String> {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    let (tx, rx) = mpsc::channel();
+    let send = move |tx: mpsc::Sender<Result<String, String>>, url: String| {
+        std::thread::spawn(move || {
+            let answer = agent()
+                .get(&url)
+                .call()
+                .and_then(|mut r| r.body_mut().read_to_string())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(answer);
+        });
+    };
+    send(tx.clone(), url.clone());
+    let started = Instant::now();
+    let (mut again, mut failed, mut last) = (Some(tx), 0, String::from("no answer in time"));
+    while started.elapsed() < Duration::from_secs(20) {
+        if failed > 0 || started.elapsed() >= patience {
+            if let Some(tx) = again.take() {
+                send(tx, url.clone());
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Ok(text)) => return Ok(text),
+            Ok(Err(e)) => {
+                // "not found" does not get better by asking again
+                if not_found(&e) {
+                    return Err(e);
+                }
+                failed += 1;
+                last = e;
+                if failed == 2 {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    Err(last)
+}
+
+const MITOCHONDRIAL: &str = "Mitochondrial genes are not supported: they use another genetic code and m. variant names. Paste the protein sequence instead.";
+
+/// Ensembl REST: cDNA, CDS (located inside the cDNA) and the gene name of one transcript. The service has the current
+/// version only, and the accession returned carries that version.
+fn ensembl_rest(stem: &str) -> Result<Transcript, VariantError> {
+    let ask = |path: String| {
+        std::thread::spawn(move || {
+            fetch(
+                format!("https://rest.ensembl.org/{path}"),
+                std::time::Duration::from_millis(3500),
+            )
+        })
+    };
+    let wait = |h: std::thread::JoinHandle<Result<String, String>>| {
+        let answer = h
+            .join()
+            .unwrap_or_else(|_| Err("stopped unexpectedly".into()));
+        answer.map_err(|e| {
+            VariantError(if not_found(&e) {
+                format!("Ensembl has no transcript {stem}. Check the number.")
+            } else {
+                format!("Could not get {stem} from Ensembl ({e}). Try again, use the NM_ ID, or paste the sequence.")
+            })
+        })
+    };
+    let seq = |kind: &str| {
+        ask(format!(
+            "sequence/id/{stem}?type={kind};content-type=text/plain"
         ))
     };
-    let mrna: Vec<u8> = seq("cdna")?
-        .trim()
-        .bytes()
-        .map(|b| b.to_ascii_uppercase())
-        .collect();
-    let cds: Vec<u8> = seq("cds")?
-        .trim()
-        .bytes()
-        .map(|b| b.to_ascii_uppercase())
-        .collect();
+    let lookup = ask(format!("lookup/id/{stem}?content-type=application/json"));
+    let (cdna, cds) = (seq("cdna"), seq("cds"));
+    let upper = |t: String| t.trim().to_ascii_uppercase().into_bytes();
+    let (mrna, cds) = (upper(wait(cdna)?), upper(wait(cds)?));
+    let info: serde_json::Value = serde_json::from_str(&wait(lookup)?).unwrap_or_default();
+    if info["seq_region_name"].as_str() == Some("MT") {
+        return err(MITOCHONDRIAL);
+    }
+    let accession = info["version"]
+        .as_u64()
+        .map_or(stem.to_string(), |v| format!("{stem}.{v}"));
+    let name = info["display_name"].as_str().unwrap_or("").to_string();
+    let gene = name
+        .rsplit_once('-')
+        .map_or(name.clone(), |x| x.0.to_string());
     if mrna.len() < 10 || cds.len() < 3 || !mrna.iter().all(u8::is_ascii_uppercase) {
-        return err(format!("Ensembl has no coding sequence for {id}."));
+        return err(format!("Ensembl has no coding sequence for {stem}."));
     }
     let Some(start) = mrna.windows(cds.len()).position(|w| w == cds.as_slice()) else {
         return err("The coding sequence was not found inside the transcript.");
     };
-    let name = serde_json::from_str::<serde_json::Value>(&http_text(&format!(
-        "https://rest.ensembl.org/lookup/id/{id}?content-type=application/json"
-    ))?)
-    .ok()
-    .and_then(|v| v["display_name"].as_str().map(String::from))
-    .unwrap_or_default();
-    let gene = name
-        .rsplit_once('-')
-        .map_or(name.clone(), |x| x.0.to_string());
-    let (protein, _) = translate(&mrna, start);
+    let (mut protein, _) = translate(&mrna, start);
+    if !whole(&protein, start, start + cds.len()) {
+        // a stop codon inside the CDS: selenocysteine, which Ensembl's own protein sequence shows as U
+        protein = upper(wait(seq("protein"))?)
+            .iter()
+            .map(|&b| b as char)
+            .collect();
+        if !whole(&protein, start, start + cds.len()) {
+            return err(format!("The coding sequence of {stem} has a stop codon inside; paste the protein sequence instead."));
+        }
+    }
     Ok(Transcript {
-        accession: id.to_string(),
+        accession: accession.clone(),
         gene,
-        definition: format!("{name} ({id}, Ensembl)"),
+        definition: format!("{name} ({accession}, Ensembl)"),
         mrna,
         cds_start: start,
         cds_end: start + cds.len(),
@@ -316,60 +406,142 @@ fn ensembl(id: &str) -> Result<Transcript, VariantError> {
     })
 }
 
-/// UniProt REST: protein only (use p. variants).
-fn uniprot(acc: &str) -> Result<Transcript, VariantError> {
-    let text = http_text(&format!("https://rest.uniprot.org/uniprotkb/{acc}.fasta"))?;
-    let head = text.lines().next().unwrap_or("").to_string();
-    let protein: String = text.lines().skip(1).map(str::trim).collect();
-    if !head.starts_with('>') || protein.is_empty() {
-        return err(format!("UniProt has no entry {acc}."));
+/// Ensembl: the current release only, as the genome browser shows it. An ID with a version is answered with that
+/// version or not at all, because c. positions can differ between versions.
+fn ensembl(id: &str) -> Result<Transcript, VariantError> {
+    let (stem, wanted) = match id.split_once('.') {
+        Some((s, v)) => (s, Some(v)),
+        None => (id, None),
+    };
+    let t = ensembl_rest(stem)?;
+    if wanted.is_some() && t.accession != id {
+        return err(format!(
+            "{id} is not the current Ensembl version; Ensembl now has {}. Older versions are not looked up, and positions can differ between versions.",
+            t.accession
+        ));
     }
-    let gene = head
-        .split(" GN=")
-        .nth(1)
-        .and_then(|x| x.split_whitespace().next())
-        .unwrap_or("")
-        .to_string();
-    let title = head.split(" OS=").next().unwrap_or("");
-    let title = title.split_once(' ').map_or("", |x| x.1);
-    Ok(Transcript {
-        accession: acc.to_string(),
-        gene,
-        definition: format!("{title} (UniProt {acc}; protein only, use p. variants)"),
-        mrna: vec![],
-        cds_start: 0,
-        cds_end: 0,
-        protein,
-    })
+    Ok(t)
+}
+
+/// The result is the transcript that was asked for, with a complete coding sequence.
+pub fn verify(t: &Transcript, id: &str) -> Result<(), VariantError> {
+    let same = if id.contains('.') {
+        t.accession == id
+    } else {
+        t.accession.split('.').next() == Some(id)
+    };
+    if !same {
+        return err(format!(
+            "{id} was asked for, but the database answered with {}.",
+            t.accession
+        ));
+    }
+    let (start, end) = (t.cds_start, t.cds_end);
+    let complete = start + 3 <= end
+        && end <= t.mrna.len()
+        && (end - start).is_multiple_of(3)
+        && [b"TAA", b"TAG", b"TGA"]
+            .iter()
+            .any(|s| &t.mrna[end - 3..end] == *s)
+        && t.protein.len() * 3 + 3 == end - start
+        && !t.protein.contains('X')
+        && t.protein.starts_with('M')
+        // an Ensembl CDS that begins with the transcript is usually cut off at its 5' end
+        && (!id.starts_with("ENST") || start > 0);
+    if !complete {
+        return err(format!(
+            "The coding sequence of {id} is incomplete or irregular (for Ensembl also: no ATG start, or nothing in front of it), so variants cannot be placed on it reliably. Use the NM_ ID or another transcript, or paste the sequence."
+        ));
+    }
+    Ok(())
+}
+
+/// A looked-up Ensembl transcript as kept on disk: only IDs with a version, which never change.
+fn read_ensembl_cache(path: &Path) -> Option<Transcript> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let text = |k: &str| v[k].as_str().map(String::from);
+    let t = Transcript {
+        accession: text("accession")?,
+        gene: text("gene")?,
+        definition: text("definition")?,
+        mrna: text("mrna")?.into_bytes(),
+        cds_start: v["start"].as_u64()? as usize,
+        cds_end: v["end"].as_u64()? as usize,
+        protein: text("protein")?,
+    };
+    (t.cds_start < t.cds_end && t.cds_end <= t.mrna.len()).then_some(t)
+}
+
+fn cached_ensembl(id: &str, cache: &Path) -> Result<Transcript, VariantError> {
+    let path = |acc: &str| cache.join(format!("{acc}.ensembl2.json"));
+    if let Some(t) = id
+        .contains('.')
+        .then(|| read_ensembl_cache(&path(id)))
+        .flatten()
+    {
+        return Ok(t);
+    }
+    let t = ensembl(id)?;
+    if verify(&t, id).is_ok() && t.accession.contains('.') {
+        let v = serde_json::json!({
+            "accession": t.accession, "gene": t.gene, "definition": t.definition,
+            "mrna": String::from_utf8_lossy(&t.mrna), "start": t.cds_start, "end": t.cds_end, "protein": t.protein,
+        });
+        let _ = std::fs::create_dir_all(cache);
+        write_whole(&path(&t.accession), &v.to_string());
+    }
+    Ok(t)
+}
+
+/// Write a cache file under a temporary name first, so that a reader never sees half of it.
+fn write_whole(path: &Path, text: &str) {
+    let part = path.with_extension(format!("part{}", std::process::id()));
+    if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, path).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+}
+
+/// The protein covers the whole CDS (`start..end`, stop codon included).
+fn whole(protein: &str, start: usize, end: usize) -> bool {
+    protein.len() * 3 + 3 >= end - start
 }
 
 pub fn get_transcript(accession: &str, cache: &Path) -> Result<Transcript, VariantError> {
-    let acc = accession.trim();
+    let (acc, _) = read_query(accession);
+    let found = retrieve(&acc, cache)?;
+    verify(&found, &acc)?;
+    Ok(found)
+}
+
+fn retrieve(acc: &str, cache: &Path) -> Result<Transcript, VariantError> {
     if is_ensembl(acc) {
-        return ensembl(acc);
-    }
-    if is_uniprot(acc) {
-        return uniprot(acc);
+        return cached_ensembl(acc, cache);
     }
     if !is_accession(acc) {
         return err(format!(
-            "'{acc}' is not recognized. Use a RefSeq transcript (NM_000558.5), an Ensembl transcript (ENST00000320868.9) or a UniProt accession (P69905)."
+            "'{acc}' is not a transcript ID that can be looked up. Type an NCBI RefSeq ID (NM_000558.5) or an Ensembl ID (ENST00000320868.9), or paste the sequence."
         ));
     }
     let gb: PathBuf = cache.join(format!("{acc}.gb"));
     let ds: PathBuf = cache.join(format!("{acc}.ds.tsv"));
-    if let Ok(t) = std::fs::read_to_string(&gb) {
-        return parse_genbank(&t);
+    let versioned = acc.contains('.');
+    if let Some(t) = versioned
+        .then(|| std::fs::read_to_string(&gb).ok())
+        .flatten()
+        .and_then(|t| parse_genbank(&t).ok())
+    {
+        return Ok(t);
     }
-    if let Some(t) = std::fs::read_to_string(&ds)
-        .ok()
+    if let Some(t) = versioned
+        .then(|| std::fs::read_to_string(&ds).ok())
+        .flatten()
         .and_then(|t| read_ds_cache(acc, &t))
     {
         return Ok(t);
     }
     let _ = std::fs::create_dir_all(cache);
-    // 1. NCBI Datasets API; 2. NCBI E-utilities (GenBank record), started in parallel if the
-    // first has not answered after 5 s. The first success wins; the whole lookup ends within 25 s.
+    // 1. NCBI E-utilities (one GenBank record, the authority: it knows selenocysteine); 2. the NCBI Datasets API,
+    // started as well if the first has not answered after 1.5 s or has failed. The whole lookup ends within 25 s.
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     enum Got {
@@ -379,32 +551,36 @@ pub fn get_transcript(accession: &str, cache: &Path) -> Result<Transcript, Varia
     let (tx, rx) = mpsc::channel();
     let (a1, tx1) = (acc.to_string(), tx.clone());
     std::thread::spawn(move || {
-        let _ = tx1.send(Got::Ds(datasets(&a1)));
+        let _ = tx1.send(Got::Gb(download(&a1)));
     });
-    let (a2, tx2) = (acc.to_string(), tx);
     let started = Instant::now();
-    let mut gb_started = false;
-    let mut ds_err = String::new();
-    let mut gb_err = String::new();
-    let (mut ds_done, mut gb_done) = (false, false);
-    let mut tx2 = Some(tx2);
-    loop {
-        if !gb_started && (ds_done || started.elapsed() > Duration::from_secs(5)) {
-            gb_started = true;
-            if let Some(t2) = tx2.take() {
-                let a = a2.clone();
+    let mut second = Some(tx);
+    let (mut ds_err, mut gb_err) = (String::new(), String::new());
+    while started.elapsed() < Duration::from_secs(25) {
+        if !gb_err.is_empty() || started.elapsed() > Duration::from_millis(1500) {
+            if let Some(t2) = second.take() {
+                let a = acc.to_string();
                 std::thread::spawn(move || {
-                    let _ = t2.send(Got::Gb(download(&a)));
+                    let _ = t2.send(Got::Ds(datasets(&a)));
                 });
             }
         }
-        if ds_done && gb_done {
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(25) {
-            break;
-        }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Got::Gb(Ok(text))) if text.starts_with("LOCUS") => {
+                // a record that cannot be used (non-coding, split CDS) is the answer
+                let t = parse_genbank(&text)?;
+                write_whole(&gb, &text);
+                return Ok(t);
+            }
+            Ok(Got::Gb(Ok(_))) => gb_err = "the record could not be read".into(),
+            Ok(Got::Gb(Err(VariantError(m)))) => {
+                if not_found(&m) {
+                    return err(format!(
+                        "NCBI has no record {acc}. Check the number and the version."
+                    ));
+                }
+                gb_err = m;
+            }
             Ok(Got::Ds(Ok(t))) => {
                 let line = format!(
                     "{}\t{}\t{}\t{}\n{}\n",
@@ -414,46 +590,29 @@ pub fn get_transcript(accession: &str, cache: &Path) -> Result<Transcript, Varia
                     t.definition,
                     String::from_utf8_lossy(&t.mrna)
                 );
-                let _ = std::fs::write(&ds, line);
+                write_whole(&ds, &line);
                 return Ok(t);
             }
-            Ok(Got::Ds(Err(e))) => {
-                ds_done = true;
-                ds_err = e;
-            }
-            Ok(Got::Gb(Ok(text))) => {
-                if let Ok(t) = parse_genbank(&text) {
-                    let _ = std::fs::write(&gb, &text);
-                    return Ok(t);
-                }
-                gb_done = true;
-                gb_err = "the record could not be read".into();
-            }
-            Ok(Got::Gb(Err(VariantError(m)))) => {
-                gb_done = true;
-                gb_err = m;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // a lookup thread ended without an answer (for example a panic)
-                if !ds_done && ds_err.is_empty() {
-                    ds_err = "stopped unexpectedly".into();
-                }
-                if gb_started && gb_err.is_empty() {
-                    gb_err = "stopped unexpectedly".into();
-                }
-                break;
-            }
+            Ok(Got::Ds(Err(e))) => ds_err = e,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(_) => {}
+        }
+        if !gb_err.is_empty() && !ds_err.is_empty() {
+            break;
         }
     }
     err(format!(
-        "Could not get {acc} from NCBI. Datasets API: {}. E-utilities: {}. Check the internet connection or proxy, or paste the sequence instead.",
-        if ds_err.is_empty() { "no answer in time" } else { &ds_err },
-        if gb_err.is_empty() { "no answer in time" } else { &gb_err }
+        "Could not get {acc} from NCBI. E-utilities: {}. Datasets API: {}. Check the internet connection or proxy, or paste the sequence instead.",
+        if gb_err.is_empty() { "no answer in time" } else { &gb_err },
+        if ds_err.is_empty() { "no answer in time" } else { &ds_err }
     ))
 }
 
-fn read_ds_cache(acc: &str, text: &str) -> Option<Transcript> {
+/// A transcript from the text of a cache file: gene, CDS start, CDS end and definition (tab-separated), then the mRNA.
+pub fn read_ds_cache(acc: &str, text: &str) -> Option<Transcript> {
+    if !text.ends_with('\n') {
+        return None; // cut off while it was written
+    }
     let mut l = text.lines();
     let h: Vec<&str> = l.next()?.splitn(4, '\t').collect();
     let mrna: Vec<u8> = l.next()?.bytes().collect();
@@ -464,11 +623,15 @@ fn read_ds_cache(acc: &str, text: &str) -> Option<Transcript> {
     if e > mrna.len() || s >= e {
         return None;
     }
+    let protein = translate(&mrna, s).0;
+    if !whole(&protein, s, e) || !protein.starts_with('M') {
+        return None; // cut short at a selenocysteine by an earlier version: look it up again
+    }
     Some(Transcript {
         accession: acc.to_string(),
         gene: h[0].to_string(),
         definition: h.get(3)?.to_string(),
-        protein: translate(&mrna, s).0,
+        protein,
         mrna,
         cds_start: s,
         cds_end: e,
@@ -537,19 +700,4 @@ pub fn from_sequence(text: &str) -> Result<Transcript, VariantError> {
         cds_end: 0,
         protein,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn id_kinds() {
-        for u in ["P69905", "P69905-2", "P04637", "A0A024R161", "Q9UKR5"] {
-            assert!(is_uniprot(u), "{u}");
-        }
-        for u in ["NM_000558.5", "ENST00000320868", "HBA1", "O6068", "P69905-"] {
-            assert!(!is_uniprot(u), "{u}");
-        }
-        assert!(is_ensembl("ENST00000320868.7") && !is_ensembl("NM_000558.5"));
-    }
 }

@@ -42,7 +42,11 @@ fn draw_examples() {
             )
             .unwrap();
         }
-        let p = psplot_render::profile_figure(&c, psplot_render::PRINT_DPI);
+        let p = psplot_render::profile_figure(
+            &c,
+            &psplot_render::Style::default(),
+            psplot_render::PRINT_DPI,
+        );
         std::fs::write(
             format!("{}/rs_{tag}_profile.jpeg", out_dir()),
             psplot_render::encode_jpeg(&p, psplot_render::PRINT_DPI),

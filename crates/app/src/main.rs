@@ -3,12 +3,14 @@
 //! FoldShift: local server (127.0.0.1 only) with a one-page UI. Exits when the page is closed.
 
 use psplot_core::compare::{
-    compare, distance_table_csv, marked_rows, plain_summary, substituted_residues, Comparison,
-    Options,
+    align_sequences, changes_between, compare, distance_table_csv, limits, marked_rows,
+    plain_summary, sequence_changes, Comparison, Options,
 };
 use psplot_core::structure::{load_any, transform_cif, transform_pdb};
-use psplot_core::transcript::{from_sequence, get_transcript};
-use psplot_core::variants::apply_variants;
+use psplot_core::transcript::{
+    from_sequence, get_transcript, is_accession, is_ensembl, read_ds_cache, read_query,
+};
+use psplot_core::variants::{apply_variants, VariantError};
 use psplot_render::{
     encode_jpeg, figure, profile_figure, view_data, Kind, Style, PREVIEW_DPI, PRINT_DPI,
 };
@@ -200,24 +202,89 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
         return err(400, "Bad request.");
     };
     let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
-    let tx = if !s("sequence").trim().is_empty() {
+    // nothing typed at all: the page asks for the example, which needs no download
+    let example = d["example"].as_bool() == Some(true);
+    let own = !s("sequence").trim().is_empty();
+    let tx = if example {
+        read_ds_cache("NM_001122955.4", EXAMPLE_TRANSCRIPT)
+            .ok_or_else(|| VariantError("The built-in example could not be read.".into()))
+    } else if own {
         from_sequence(&s("sequence"))
     } else {
         get_transcript(&s("transcript"), &st.cache)
     };
     let tx = match tx {
         Ok(t) => t,
-        Err(e) => return err(400, &e.0),
+        // an ID that cannot be looked up: the page asks for the sequence instead
+        Err(e) => return json_resp(400, json!({ "error": e.0, "paste": !own })),
     };
-    let vs: Vec<String> = s("variants")
+    // a variant pasted together with the ID, as in NM_000558.5:c.179G>A
+    // (kept when the user then pastes the sequence themselves)
+    let pasted = (!example)
+        .then(|| read_query(&s("transcript")).1)
+        .flatten()
+        // with a pasted sequence, plain words after the ID are not a variant
+        .filter(|v| {
+            !own || ["c.", "p.", ">", "del", "dup", "ins"]
+                .iter()
+                .any(|k| v.contains(k))
+        });
+    let mut variants = if example {
+        "c.974dupG".to_string()
+    } else {
+        s("variants")
+    };
+    if let Some(v) = pasted {
+        if variants.trim().is_empty() {
+            variants = v;
+        } else if variants.trim() != v {
+            return err(
+                400,
+                "A variant is typed in the ID box and another in the variant box. Keep one.",
+            );
+        }
+    }
+    let vs: Vec<String> = variants
         .split(['\n', ',', ';'])
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty())
         .collect();
-    let res = match apply_variants(&tx, &vs) {
+    // "NM_...:c." names its transcript: positions must not be applied to another one
+    if !own && !example {
+        for v in &vs {
+            let Some((head, _)) = v.split_once(':') else {
+                continue;
+            };
+            let id = read_query(head).0;
+            let same = if id.contains('.') {
+                id == tx.accession
+            } else {
+                tx.accession.split('.').next() == Some(id.as_str())
+            };
+            if (is_accession(&id) || is_ensembl(&id)) && !same {
+                return err(
+                    400,
+                    &format!(
+                        "{v} is written for {id}, but the sequence is {}.",
+                        tx.accession
+                    ),
+                );
+            }
+        }
+    }
+    let mut res = match apply_variants(&tx, &vs) {
         Ok(r) => r,
         Err(e) => return err(400, &e.0),
     };
+    if own && tx.cds_start > 0 && !tx.mrna.is_empty() {
+        res.notes.push(format!(
+            "c.1 was taken as the A of the first ATG, base {} of your sequence. If that is not the real start codon, the numbering is wrong: delete the bases in front of the real one.",
+            tx.cds_start + 1
+        ));
+    }
+    if tx.protein.contains('U') || res.protein.contains('U') {
+        res.notes.push("This protein contains selenocysteine (U). AlphaFold Server takes the 20 standard amino acids only: replace U with C before pasting, and report that you did. Only the original TGA codons are read as U; a new TGA is read as stop.".into());
+    }
     let gene = if tx.gene.is_empty() {
         tx.accession.clone()
     } else {
@@ -232,12 +299,17 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
             res.variants.join(" ")
         }
     );
+    let (rs, cs) = (tx.protein.as_bytes(), res.protein.as_bytes());
+    let numbers: Vec<i32> = (1..=rs.len() as i32).collect();
+    let changes = changes_between(rs, cs, &align_sequences(rs, cs, true), &numbers, false)
+        .unwrap_or_default();
     json_resp(
         200,
         json!({
+            "changes": changes,
             "gene": gene, "accession": tx.accession, "definition": tx.definition,
             "reference": tx.protein, "case": res.protein, "changed": res.changed, "notes": res.notes,
-            "variants": res.variants, "marks": substituted_residues(&tx.protein, &res.protein).iter().take(30).map(|x| x.to_string()).collect::<Vec<_>>().join(", "), "ref_name": ref_name, "case_name": case_name
+            "variants": res.variants, "ref_name": ref_name, "case_name": case_name
         }),
     )
 }
@@ -245,7 +317,7 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
 struct Params {
     opt: Options,
     style: Style,
-    /// Marked residues are also the focus when `zoom_on_marks` is set.
+    /// The form fields as received; saved as params.json.
     raw: HashMap<String, String>,
 }
 
@@ -281,21 +353,62 @@ fn apply_numbering(p: &mut Params, r: &psplot_core::structure::AfResult) {
     }
 }
 
+/// "20 - 25" and "20–25" are the range "20-25", not the two residues 20 and 25.
+fn join_ranges(text: &str) -> String {
+    let text = text.replace(['\u{2013}', '\u{2212}'], "-");
+    let parts: Vec<&str> = text.split('-').collect();
+    let last = parts.len() - 1;
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let p = if i > 0 { p.trim_start() } else { p };
+            if i < last {
+                p.trim_end()
+            } else {
+                p
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Between residue numbers: commas, semicolons, and any white space (also the non-breaking space of pasted text).
+fn between(c: char) -> bool {
+    c == ',' || c == ';' || c.is_whitespace()
+}
+
 fn residue_list(text: &str) -> Vec<usize> {
     // "12, 20-25" -> [12, 20, 21, ..., 25]
     let mut out = Vec::new();
-    for part in text.split([',', ';', ' ', '\n']).filter(|p| !p.is_empty()) {
+    for part in join_ranges(text).split(between).filter(|p| !p.is_empty()) {
         let nums: Vec<usize> = part
             .split('-')
             .filter_map(|x| x.trim().parse().ok())
             .collect();
         match nums.as_slice() {
             [a] => out.push(*a),
-            [a, b] if a <= b && b - a < 5000 => out.extend(*a..=*b),
+            [a, b] if a <= b && b - a < 100_000 => out.extend(*a..=*b),
             _ => {}
         }
     }
     out
+}
+
+/// Text that `residue_list` would skip without a word (such as "c.120") is an error.
+fn check_residues(label: &str, text: &str) -> Result<(), String> {
+    let text = join_ranges(text);
+    let bad = text.split(between).find(|p| {
+        let plain = p.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        !p.is_empty() && (!plain || p.starts_with('-') || residue_list(p).is_empty())
+    });
+    match bad {
+        None => Ok(()),
+        Some(p) => Err(format!(
+            "{label}: \"{p}\" is not understood. Type protein residue numbers, for example 60 or 58, 87 or 20-25. \
+             A c. position is not a residue number: c.120 lies in residue 40."
+        )),
+    }
 }
 
 fn parse_params(f: &HashMap<String, String>) -> Result<Params, String> {
@@ -308,10 +421,14 @@ fn parse_params(f: &HashMap<String, String>) -> Result<Params, String> {
         }
     };
     let text = |k: &str| f.get(k).cloned().unwrap_or_default();
+    check_residues("Mark residues", &text("mark"))?;
+    check_residues("Zoom on residues", &text("focus"))?;
+    check_residues("Align on residues", &text("fit_region"))?;
     let style = Style {
         cap: num("cap", 10.0)?.max(1.0),
         view: num("view", 0.0)? as u8,
         marks: residue_list(&text("mark")),
+        annotate: f.get("annot").map(|v| v.trim()) != Some("0"),
         focus: residue_list(&text("focus")),
         plddt_panel: f.get("plddt").map(|v| v.trim()) != Some("0"),
         yaw: num("yaw", 0.0)? as f32,
@@ -322,7 +439,12 @@ fn parse_params(f: &HashMap<String, String>) -> Result<Params, String> {
     };
     Ok(Params {
         opt: Options {
-            fit_region: text("fit_region"),
+            // one spelling for the core: "20 - 25 30" becomes "20-25,30"
+            fit_region: join_ranges(&text("fit_region"))
+                .split(between)
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(","),
             min_plddt: num("min_plddt", 70.0)?,
             cutoff: num("cutoff", 2.0)?,
             robustness: true,
@@ -385,6 +507,14 @@ fn load_pair(
     })
 }
 
+/// Compared when the user chooses no file: BSCL2 (NM_001122955.4) and c.974dupG, p.(Ile326HisfsTer12), reduced
+/// AlphaFold Server results (see crates/app/assets/README.md).
+const EXAMPLE_REFERENCE: &[u8] = include_bytes!("../assets/demo-bscl2_reference.zip");
+const EXAMPLE_CASE: &[u8] = include_bytes!("../assets/demo-bscl2_case.zip");
+
+/// The transcript of the example, for the Sequences step (NCBI RefSeq NM_001122955.4).
+const EXAMPLE_TRANSCRIPT: &str = include_str!("../assets/demo-bscl2_transcript.tsv");
+
 const SIDE_FILES: [&str; 6] = [
     "ref.zip",
     "ref.name",
@@ -408,11 +538,24 @@ fn run_job(st: &State, id: &str, dir: &Path, mut p: Params) -> Result<Value, Str
         serde_json::to_string(&raw).unwrap().as_bytes(),
     )?;
     let plain = plain_summary(&cmp);
+    // the table lists the typed residues and the changed ones (a long change by its first and last residue)
+    let changes = sequence_changes(&cmp);
+    let mut rows = p.style.marks.clone();
+    for ch in &changes {
+        let v = &ch.ref_res;
+        if v.len() <= 10 {
+            rows.extend(v.iter().map(|i| i + 1));
+        } else {
+            rows.extend([v[0] + 1, v[v.len() - 1] + 1]);
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
     write(dir, "summary.txt", plain.join("\n").as_bytes())?;
     let summary = json!({
         "stats": cmp.stats, "blocks": cmp.blocks, "robustness": cmp.robustness,
         "missing_in_case": cmp.missing_in_case.iter().map(|&(a, b)| (cmp.ref_num[a - 1], cmp.ref_num[b - 1])).collect::<Vec<_>>(), "extra_in_case": cmp.extra_in_case.iter().map(|&(a, b)| (cmp.case_num[a - 1], cmp.case_num[b - 1])).collect::<Vec<_>>(), "plain": plain,
-        "ss_changes": cmp.ss_changes, "marked": marked_rows(&cmp, &p.style.marks),
+        "ss_changes": cmp.ss_changes, "marked": marked_rows(&cmp, &rows), "changes": changes, "limits": limits(&cmp),
         "reference": cmp.ref_name, "case": cmp.case_name, "version": VERSION,
         "has_plddt": p.style.plddt_panel && cmp.ref_model.has_conf && cmp.case_model.has_conf,
         "has_pae": cmp.ref_model.pae.is_some() && cmp.case_model.pae.is_some(),
@@ -576,7 +719,7 @@ fn history(st: &State) -> Value {
                 t,
                 json!({
                     "id": id, "reference": sj["reference"], "case": sj["case"],
-                    "rmsd_all": sj["stats"]["rmsd_all_aligned"], "lddt": sj["stats"]["lddt_ca"],
+                    "rmsd_all": sj["stats"]["rmsd_all_aligned"], "rmsd_limit": sj["limits"]["rmsd"], "rmsd_noise": sj["limits"]["model_noise_rmsd"], "lddt": sj["stats"]["lddt_ca"],
                     "time": t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
                 }),
             ));
@@ -607,7 +750,7 @@ fn outputs(dir: &Path, c: &Comparison, p: &Params) -> Result<(), String> {
             write(
                 dir,
                 "distance_profile.jpeg",
-                &encode_jpeg(&profile_figure(c, PRINT_DPI), PRINT_DPI),
+                &encode_jpeg(&profile_figure(c, &p.style, PRINT_DPI), PRINT_DPI),
             )
         }));
         hs.into_iter()
@@ -755,6 +898,17 @@ fn compare_start(st: &Arc<State>, body: &[u8], ctype: &str) -> Response<Cursor<V
                 return err(500, &e);
             }
         }
+        None if fields.get("example").is_some_and(|s| s == "1") => {
+            for (side, data, name) in [
+                ("ref", EXAMPLE_REFERENCE, "BSCL2_reference.zip"),
+                ("case", EXAMPLE_CASE, "BSCL2_c.974dupG.zip"),
+            ] {
+                let named = HashMap::from([(format!("{side}_name"), name.to_string())]);
+                if let Err(e) = save_side(&dir, side, data, &HashMap::new(), &named) {
+                    return err(500, &e);
+                }
+            }
+        }
         None => {
             let (Some(r), Some(c)) = (files.get("ref_zip"), files.get("case_zip")) else {
                 return err(400, "Choose both files.");
@@ -845,6 +999,19 @@ fn hdr(req: &Request, n: &str) -> String {
         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n))
         .map(|h| h.value.to_string())
         .unwrap_or_default()
+}
+
+/// tiny_http 0.12 can leave a new connection waiting for as long as another one stays open (a race in its thread
+/// pool: two connections arriving together are both given to one idle thread), so that a figure never loads. Each new
+/// connection makes a free thread take what is waiting; this makes one twice a second and closes it at once.
+fn keep_serving(mut own: std::net::SocketAddr) {
+    if own.ip().is_unspecified() {
+        own.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = std::net::TcpStream::connect_timeout(&own, Duration::from_secs(1));
+    }
 }
 
 fn handle(st: &Arc<State>, mut req: Request) {
@@ -1080,6 +1247,9 @@ fn main() {
                 std::thread::spawn(move || handle(&st, req));
             }
         });
+    }
+    if let Some(own) = server.server_addr().to_ip() {
+        std::thread::spawn(move || keep_serving(own));
     }
     if st.server.is_some() {
         loop {

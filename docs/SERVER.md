@@ -6,7 +6,7 @@ A lab can run FoldShift once in a container and let colleagues open it in a brow
     apptainer build foldshift.sif docker://ghcr.io/<owner>/<repo>:latest
     apptainer run --bind /path/to/data:/data foldshift.sif
 
-The image is built from `Dockerfile` by the `release.yml` GitHub workflow (on a `v*` tag) and published to ghcr.io. Settings are environment variables:
+The image is built from `Dockerfile` by the `release.yml` GitHub workflow (on a `v*` tag) and published to ghcr.io. The same tag and source build the desktop programs, so every release updates the server image with them (tags: the version number and `latest`). A running server changes only after you pull the new image and restart it. Settings are environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|

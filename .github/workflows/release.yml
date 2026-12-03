@@ -1,4 +1,4 @@
-# On a version tag (v*): build the three programs and the server image in parallel, then publish the release.
+# On a version tag (v*): build the two programs (Windows x64, macOS Apple Silicon) and the server image in parallel, then publish the release.
 # Format, lint, and tests are run before tagging, not here.
 name: release
 on: {push: {tags: ["v*"]}}
@@ -9,7 +9,6 @@ jobs:
       matrix:
         include:
           - {os: windows-latest, target: x86_64-pc-windows-msvc, name: windows_x64, ext: .exe}
-          - {os: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows_arm64, ext: .exe}
           - {os: macos-latest, target: aarch64-apple-darwin, name: macos_arm64, ext: ""}
     runs-on: ${{ matrix.os }}
     steps:
@@ -22,6 +21,7 @@ jobs:
           name: ${{ matrix.name }}
           path: target/${{ matrix.target }}/release/FoldShift${{ matrix.ext }}
   image:
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,6 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           mkdir out
-          for n in windows_x64 windows_arm64; do cp artifacts/$n/FoldShift.exe out/FoldShift_${GITHUB_REF_NAME}_$n.exe; done
+          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_${GITHUB_REF_NAME}_windows_x64.exe
           cp artifacts/macos_arm64/FoldShift out/FoldShift_${GITHUB_REF_NAME}_macos_arm64
           gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "FoldShift $GITHUB_REF_NAME" --generate-notes

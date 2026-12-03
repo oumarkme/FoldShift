@@ -3,7 +3,7 @@
 ## Method
 
 - Global sequence alignment (affine gaps, free end gaps) pairs reference and case residues.
-- Superposition uses identical residues with pLDDT of at least 70 and iterative pruning of pairs beyond 2 Å (a standard outlier-pruning fit). The fit is started from the whole set and from each contiguous alignment block, so a domain
+- Superposition uses identical residues with pLDDT of at least 70 and iterative pruning of pairs beyond 2 Å (a standard outlier-pruning fit). The fit is started from the whole set and from each contiguous alignment block (split between chains), so a domain
   that swings does not spoil it. Every block is also fitted alone and reported next to the global-fit RMSD.
 - Both RMSDs are reported: over the fitted pairs and over all aligned pairs. The other AlphaFold models of the
   reference, compared with its best model, give the noise level of the method.
@@ -16,12 +16,77 @@
 - Figures come from a built-in software renderer (ribbons from C-alpha geometry, soft ambient shading and outlines).
   Colors are Okabe-Ito and viridis.
 
+## Sequence differences
+
+Changes follow from the two protein sequences (files paired by residue numbers: from those pairs). Touching changes are
+joined. An insertion or deletion is also joined with a change up to two
+unchanged residues away; separate substitutions stay separate. Names follow the Human Genome Variation Society (HGVS) protein style, with the HGVS
+rule that places a deletion or duplication in a repeat at its last possible position; the alignment gap may sit a few
+residues earlier. If under half of the paired residues after a change are identical, the rest is reported as one change.
+The names are deduced from the residues present in the two files. A single deletion, insertion, or duplication follows
+from the common start and end of the two sequences. A frameshift is reported when both ends differ and no run of five
+identical residues follows the first difference, or when ten or more reference residues are replaced by a tail of one
+or two. In a test on random coding sequences, 158 of 72,517 frameshifting 1-2 bp variants (0.22%) got another name;
+all 1,265 such variants of *HBA1* were named correctly. Check a name against the DNA change when you have it. With several chains, each reference chain is compared with one case chain: first the chain with the same letter and
+(at least 95%) the same sequence at a similar length (80%), otherwise the one with the largest share of identical residues; a chain below 30% to
+every case chain stays unpaired. The summary and the change names use the numbers of each chain; the residue table, the
+profile, and the residue boxes count positions across all chains. Which copy of an identical chain corresponds to which in space is not tested. In a plain
+structure file a jump in the residue numbers is not reported as a deletion, but an unresolved end of an experimental
+structure can still appear as one. Protein sequences alone cannot separate every case, for example an added residue
+that repeats the last one is named a duplication.
+
+Names describe the protein, not the DNA: a one-base duplication that shifts the reading frame is a frameshift, such as
+`p.(Ile20HisfsTer12)`, where 12 counts to the new stop starting at the first changed residue. A stop gain is written
+`p.(Trp24Ter)`, not as a deletion, and a stop loss `p.(Ter110GlnextTer17)`. The names are deduced from the two
+sequences, without RNA or protein evidence, so they are in parentheses as HGVS advises.
+See https://hgvs-nomenclature.org/stable/recommendations/protein/frameshift/.
+With more than 12 separate changes, none is labeled. For two plain files paired by residue numbers, only substitutions
+are reported, because missing residues are usually parts that were not modeled.
+
+## Warning limits
+
+We found no peer-reviewed, validated cutoff for deciding that a reference and a variant structure differ. The limits
+below are numbers from peer-reviewed papers that describe how much experimental structures of the same protein vary.
+A value above its limit is shown in red. It is not a statistical test or a statement about pathogenicity, and the numbers
+were not derived from AlphaFold predictions or variants.
+
+| Value | Red above | What the paper reports |
+|---|---|---|
+| RMSD, whole structure and regions | 1.13 Å | 75% of rigid proteins have a largest RMSD between conformers below this (Monzon et al., 2017) |
+| Residues moved over 2 Å | 5% | Share of C-alpha atoms that differ by over 2 Å between crystal structures in different space groups (Terwilliger et al., 2024) |
+| Shift of a listed residue | 2 Å | The same distribution (Terwilliger et al., 2024) |
+
+The page gives no verdict. Under RMSD and the share of moved residues it shows the limit and the largest value among the
+reference's other models (each compared with its best model over the same residues as the case), so that the reader can
+judge. Median shift, lDDT (whole structure and per residue), and pLDDT are never red. A whole-structure value above its
+limit and above the reference models is red; one above its limit but not above the reference models is gray. The
+principle, judging a mutant against the variation among structures of the same sequence, follows Shanthirabalan et al.
+(2018). They compared experimental structures with a per-position empirical p-value; we apply the idea to AlphaFold
+models with the maximum over the other models, which they did not test. Files with one
+model have no such figure. Per-region and per-residue values are not corrected for it.
+
+- Monzon, A. M., Zea, D. J., Fornasari, M. S., Saldaño, T. E., Fernandez-Alberti, S., Tosatto, S. C. E., & Parisi, G.
+  (2017). Conformational diversity analysis reveals three functional mechanisms in proteins. *PLoS Computational
+  Biology, 13*(2), e1005398. https://doi.org/10.1371/journal.pcbi.1005398 (PMID 28192432)
+- Shanthirabalan, S., Chomilier, J., & Carpentier, M. (2018). Structural effects of point mutations in proteins.
+  *Proteins, 86*(8), 853-867. https://doi.org/10.1002/prot.25499 (PMID 29569365)
+- Terwilliger, T. C., et al. (2024). AlphaFold predictions are valuable hypotheses and accelerate but do not replace
+  experimental structure determination. *Nature Methods, 21*(1), 110-116. https://doi.org/10.1038/s41592-023-02087-4
+  (PMID 38036854)
+
+## Colors
+
+In the overlay the case is solid gray and drawn in front, and the reference is translucent blue; reference residues with
+no counterpart in the case are solid blue. Sequence changes are vermillion, with a filled label. The order of emphasis is
+the change, then the case, then the reference. The distance and confidence figures use a faded gray reference and a
+viridis case. Categorical colors are Okabe-Ito colors and grays.
+
 ## Develop
 
     cargo test --workspace --release      # uses the open data in test/data (included)
     cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
     cargo run --release -p psplot         # --no-browser --port N for tests
-    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows x64 and ARM64 exes into dist/
+    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows x64 exe into dist/
     cargo build --release -p psplot --features window       # optional native window (Windows, macOS); not tested yet
 
 macOS (Apple Silicon) is built by `.github/workflows/release.yml` on a GitHub macOS runner (it cannot be cross-built from
@@ -65,6 +130,5 @@ These are heuristics of this program and have not been validated against publish
 - Helix and strand assignment from C-alpha distances (helix: i to i+3 and i+4 distances; strand: i to i+2 above 6.2 Å;
   runs shorter than 5 and 3 residues dropped). Tested only on ideal helix and strand coordinates, not against DSSP.
 - Iterative pruning of residue pairs beyond 2 Å and the pLDDT limit of 70 for the fit.
-- The "moved and low confidence" flag (more than 5 Å and pLDDT below the fit limit) and the wording thresholds of the
-  verdict (RMSD under 2 Å, under 4 Å).
+- The "moved and low confidence" flag (more than 5 Å and pLDDT below the fit limit).
 - The color palettes follow the lab plotting rules (Okabe-Ito, viridis); no reference is cited here.

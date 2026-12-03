@@ -61,7 +61,7 @@ const THREE: [(&str, char); 22] = [
     ("Sec", 'U'),
 ];
 
-fn three(c: char) -> &'static str {
+pub(crate) fn three(c: char) -> &'static str {
     THREE
         .iter()
         .find(|(_, o)| *o == c)
@@ -71,6 +71,11 @@ fn three(c: char) -> &'static str {
 
 /// Translate from `start` until the first stop (excluded). Returns (protein, stop_found).
 pub fn translate(seq: &[u8], start: usize) -> (String, bool) {
+    translate_recoded(seq, start, &[])
+}
+
+/// `translate`, reading TGA as selenocysteine (U) at the codons that start at one of `sec`.
+fn translate_recoded(seq: &[u8], start: usize, sec: &[usize]) -> (String, bool) {
     const T: &[u8; 64] = b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
     let idx = |b: u8| match b {
         b'T' => Some(0),
@@ -85,6 +90,11 @@ pub fn translate(seq: &[u8], start: usize) -> (String, bool) {
         let aa = match (idx(seq[i]), idx(seq[i + 1]), idx(seq[i + 2])) {
             (Some(a), Some(b), Some(c)) => T[a * 16 + b * 4 + c] as char,
             _ => 'X',
+        };
+        let aa = if aa == '*' && sec.contains(&i) && &seq[i..i + 3] == b"TGA" {
+            'U'
+        } else {
+            aa
         };
         if aa == '*' {
             return (out, true);
@@ -119,8 +129,24 @@ fn clean(v: &str) -> Res<(char, String)> {
             "'{v}': start with c. or p. (for example c.1A>G or p.Val56_Lys62del)."
         ));
     }
-    let body = v[2..]
-        .trim()
+    // "c.974dup (p.Ile326fs)", as databases print it: the protein part is a remark. Anything after it is not dropped.
+    let mut written = v[2..].trim().to_string();
+    if let Some(i) = written
+        .find("(p.")
+        .filter(|&i| written[..i].ends_with(char::is_whitespace))
+    {
+        let close = written[i + 1..].find("))").map(|k| i + 1 + k + 2);
+        let close = close.or_else(|| written[i + 1..].find(')').map(|k| i + 1 + k + 1));
+        if close.is_some_and(|c| c == written.len()) {
+            written.truncate(written[..i].trim_end().len());
+        }
+    }
+    if written.contains(char::is_whitespace) {
+        return err(format!(
+            "'{v}': write one variant per line, or separate variants with commas."
+        ));
+    }
+    let body = written
         .trim_start_matches('(')
         .trim_end_matches(')')
         .to_string();
@@ -292,7 +318,9 @@ fn apply_c(tx: &Transcript, mut edits: Vec<Edit>) -> Res<VariantResult> {
     let mut notes = Vec::new();
     let mut start = tx.cds_start;
     let mut start_loss = false;
-    if &mrna[start..start + 3] != b"ATG" {
+    let codon = |m: &[u8]| m.get(start..start + 3).map(<[u8]>::to_vec);
+    let same_start = codon(&mrna).is_some() && codon(&mrna) == codon(&tx.mrna);
+    if !same_start && codon(&mrna).as_deref() != Some(b"ATG") {
         start_loss = true;
         let k = (start + 3..mrna.len().saturating_sub(2))
             .step_by(3)
@@ -306,7 +334,26 @@ fn apply_c(tx: &Transcript, mut edits: Vec<Edit>) -> Res<VariantResult> {
         ));
         start = k;
     }
-    let (protein, stopped) = translate(&mrna, start);
+    // The selenocysteine codons of the reference, moved with the edits; a codon an edit touches is read normally.
+    let sec: Vec<usize> = tx
+        .protein
+        .bytes()
+        .enumerate()
+        .filter(|&(_, a)| a == b'U')
+        .map(|(k, _)| tx.cds_start + 3 * k)
+        .filter(|&p| !edits.iter().any(|e| e.start < p + 3 && p < e.end))
+        .map(|p| {
+            edits
+                .iter()
+                .filter(|e| e.end <= p)
+                .fold(p, |q, e| q + e.repl.len() - (e.end - e.start))
+        })
+        .collect();
+    let (mut protein, stopped) = translate_recoded(&mrna, start, &sec);
+    // a non-ATG start codon (CTG, GTG, ...) that is unchanged gives Met, as in the reference
+    if same_start && start == tx.cds_start && !protein.is_empty() && tx.protein.starts_with('M') {
+        protein.replace_range(..1, "M");
+    }
     if !stopped {
         notes.push("No stop codon was found before the end of the transcript.".into());
     }
@@ -422,6 +469,9 @@ fn apply_p(tx: &Transcript, bodies: &[String]) -> Res<VariantResult> {
         };
         check(a_aa, a)?;
         check(b_aa, b)?;
+        if a == 0 || b < a {
+            return err(format!("{label}: the residue range is not valid."));
+        }
         let (s, e) = (a - 1, b);
         if rest == "del" {
             edits.push((s, e, vec![], label));

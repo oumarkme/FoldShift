@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Cross-compiles the Windows exes (x64 and ARM64) from Linux/WSL with cargo-xwin. Static C runtime: nothing to install.
-# Usage: CARGO_TARGET_DIR=<local dir> scripts/build_windows.sh   (writes dist/FoldShift_v<version>_windows_{x64,arm64}.exe)
+# Cross-compiles a Windows exe from Linux/WSL with cargo-xwin. Static C runtime: nothing to install.
+# Usage: CARGO_TARGET_DIR=<local dir> scripts/build_windows.sh [x64] [arm64]   (default x64)
+# Writes dist/FoldShift_v<version>_windows_<arch>.exe; dist/ keeps only the current version.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 mkdir -p dist
-for pair in x86_64-pc-windows-msvc:x64 aarch64-pc-windows-msvc:arm64; do
-  target=${pair%%:*}; tag=${pair##*:}
+[ $# -gt 0 ] || set -- x64
+for tag in "$@"; do
+  case $tag in
+    x64) target=x86_64-pc-windows-msvc ;;
+    arm64) target=aarch64-pc-windows-msvc ;;
+    *) echo "Unknown architecture: $tag (use x64 or arm64)" >&2; exit 1 ;;
+  esac
   rustup target add "$target" >/dev/null 2>&1 || true
   RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$root=/src --remap-path-prefix=$HOME=/home" \
     cargo xwin build --release --target "$target" -p psplot
@@ -15,4 +21,8 @@ for pair in x86_64-pc-windows-msvc:x64 aarch64-pc-windows-msvc:arm64; do
   cp "${CARGO_TARGET_DIR:-target}/$target/release/FoldShift.exe" "$out"
   (cd dist && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
   ls -la "$out"
+done
+# remove builds of other versions
+for old in dist/FoldShift_v*_windows_*; do
+  case $old in "dist/FoldShift_v${version}_windows_"*) ;; *) rm -f -- "$old" ;; esac
 done

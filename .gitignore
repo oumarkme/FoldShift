@@ -12,6 +12,7 @@ container/
 *.sif
 *.def
 examples/data/
+test/BSCL2/
 example/
 
 # Editor, Python and local notes

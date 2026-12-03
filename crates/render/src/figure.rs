@@ -184,7 +184,7 @@ fn fmt_tick(v: f64, step: f64) -> String {
 }
 
 /// The per-residue distance profile into `img` inside the box (x0,y0,x1,y1) including axis labels.
-pub fn profile(img: &mut Image, bx: (usize, usize, usize, usize), c: &Comparison) {
+pub fn profile(img: &mut Image, bx: (usize, usize, usize, usize), c: &Comparison, st: &Style) {
     let (left, bottom, top, right) = (
         mm(15.0) as f32,
         mm(11.0) as f32,
@@ -237,6 +237,22 @@ pub fn profile(img: &mut Image, bx: (usize, usize, usize, usize), c: &Comparison
             &label,
             BLACK,
         );
+    }
+    // sequence changes: a band over the changed reference residues (an insertion: where it went in); a pure
+    // deletion already has the gray "absent" band
+    for change in shown_changes(c, st)
+        .iter()
+        .filter(|x| !x.case_res.is_empty())
+    {
+        let (Some(&a), Some(&b)) = (change.ref_res.first(), change.ref_res.last()) else {
+            continue;
+        };
+        let (xa, xb) = (
+            sx(coord(a as f64 + 1.0) - 0.5),
+            sx(coord(b as f64 + 1.0) + 0.5),
+        );
+        let grow = ((8.0 - (xb - xa)) / 2.0).max(0.0);
+        rect_a(img, xa - grow, y0, xb + grow, y1, VARIANT, 0.55);
     }
     // curve: do not connect across residues missing in the case
     let pts: Vec<(usize, f32, f32)> = c
@@ -306,16 +322,36 @@ pub fn profile(img: &mut Image, bx: (usize, usize, usize, usize), c: &Comparison
 }
 
 /// 88 mm wide distance profile (single-column figure).
-pub fn profile_figure(c: &Comparison, dpi: f32) -> Image {
+pub fn profile_figure(c: &Comparison, st: &Style, dpi: f32) -> Image {
     set_dpi(dpi);
     let k = kf();
-    let (w, h) = (mm(FIG_W_MM), mm(62.0));
+    let changed = shown_changes(c, st).iter().any(|x| !x.case_res.is_empty());
+    let extra = if changed { mm(4.0) } else { 0 };
+    let (w, h) = (mm(FIG_W_MM), mm(62.0) + extra);
     let mut img = Image::new(
         (w as f32 * k).round() as usize,
         (h as f32 * k).round() as usize,
         [255, 255, 255, 255],
     );
-    profile(&mut img, (0, 0, w, h - mm(4.0)), c);
+    profile(&mut img, (0, 0, w, h - mm(4.0) - extra), c, st);
+    if changed {
+        let (x, y) = (mm(18.0) as f32, h as f32 - mm(1.5) as f32);
+        let y = if c.in_fit.iter().any(|&b| b) {
+            y - mm(4.0) as f32
+        } else {
+            y
+        };
+        rect_a(
+            &mut img,
+            x - 5.0,
+            y - PT7 * 0.85,
+            x + 5.0,
+            y + PT7 * 0.15,
+            VARIANT,
+            0.55,
+        );
+        text(&mut img, x + 16.0, y, PT7, "Sequence change", BLACK);
+    }
     if c.in_fit.iter().any(|&b| b) {
         let y = h as f32 - mm(1.5) as f32;
         disc(&mut img, (mm(18.0) as f32, y - PT7 * 0.35), 5.0, BLACK);
@@ -408,6 +444,182 @@ fn crop_height(img: &mut Image, h: usize) {
     img.h = h;
 }
 
+/// Where the structure picture has ink, as a summed-area table, to find blank room for a label.
+struct Ink {
+    w: usize,
+    h: usize,
+    sum: Vec<u32>,
+}
+
+impl Ink {
+    fn of(view: &Image) -> Ink {
+        let (w, h) = (view.w, view.h);
+        let mut sum = vec![0u32; (w + 1) * (h + 1)];
+        for y in 0..h {
+            let mut row = 0;
+            for x in 0..w {
+                let c = view.px(x, y);
+                row += (c[0].min(c[1]).min(c[2]) < 250) as u32;
+                sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+            }
+        }
+        Ink { w, h, sum }
+    }
+    /// Number of inked pixels in the box [x0, y0, x1, y1] (pixels, clipped to the picture).
+    fn count(&self, b: [f32; 4]) -> u32 {
+        let cx = |v: f32| (v.max(0.0) as usize).min(self.w);
+        let cy = |v: f32| (v.max(0.0) as usize).min(self.h);
+        let (x0, y0, x1, y1) = (cx(b[0]), cy(b[1]), cx(b[2].ceil()), cy(b[3].ceil()));
+        let at = |x: usize, y: usize| self.sum[y * (self.w + 1) + x];
+        (at(x1, y1) + at(x0, y0)) - (at(x0, y1) + at(x1, y0))
+    }
+}
+
+/// One label in layout units, relative to the top left of the structure picture; `top` is negative in the strip
+/// added above the picture.
+struct Label {
+    text: String,
+    anchor: (f32, f32),
+    left: f32,
+    top: f32,
+    w: f32,
+}
+
+const LABEL_PAD: f32 = 12.0;
+const LABEL_H: f32 = PT8 * 1.5;
+
+/// Place the name of every sequence change on blank room near its site, never on the structure. A label with no
+/// blank room within reach goes into a strip above the picture; the returned height (units) is that strip. The
+/// square viewer (`fixed`) keeps its size, so there the least covered place is used instead. Sites outside the
+/// picture (a zoom) get no label.
+fn place_labels(c: &Comparison, cam: &Camera, view: &Image, st: &Style) -> (Vec<Label>, f32) {
+    let fixed = st.steady;
+    let k = kf();
+    let (w, h) = (view.w as f32 / k, view.h as f32 / k);
+    let (th, edge, clear, step) = (LABEL_H, 14.0, 12.0, 8.0);
+    let reach = mm(30.0) as f32;
+    let anchors: Vec<(String, (f32, f32))> = change_anchors(c, st)
+        .into_iter()
+        .filter_map(|(text, p)| {
+            let q = cam.project(p, 1.0);
+            let a = (q[0] / k, q[1] / k);
+            ((0.0..=w).contains(&a.0) && (0.0..=h).contains(&a.1)).then_some((text, a))
+        })
+        .collect();
+    if anchors.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let ink = Ink::of(view);
+    let mut labels: Vec<Label> = Vec::new();
+    let mut strip: Vec<usize> = Vec::new();
+    for (text, (ax, ay)) in anchors {
+        let tw = text_width(&text, PT8) + 2.0 * LABEL_PAD;
+        let taken = |l: f32, t: f32| {
+            let over_anchor =
+                ax > l - clear && ax < l + tw + clear && ay > t - clear && ay < t + th + clear;
+            over_anchor
+                || labels.iter().any(|o| {
+                    l < o.left + o.w + clear
+                        && l + tw + clear > o.left
+                        && t < o.top + th + clear
+                        && t + th + clear > o.top
+                })
+        };
+        // (inked pixels, length of the leader line, left, top); the smallest wins
+        let mut best: Option<(u32, f32, f32, f32)> = None;
+        let mut t = edge;
+        while t + th <= h - edge {
+            let mut l = edge;
+            while l + tw <= w - edge {
+                let (dx, dy) = (ax - ax.clamp(l, l + tw), ay - ay.clamp(t, t + th));
+                let d = (dx * dx + dy * dy).sqrt();
+                // a short visible leader reads better than a box touching its site
+                let d = if d < mm(4.0) as f32 { reach / 2.0 } else { d };
+                if !taken(l, t) {
+                    let covered = ink.count([
+                        (l - clear) * k,
+                        (t - clear) * k,
+                        (l + tw + clear) * k,
+                        (t + th + clear) * k,
+                    ]);
+                    if best.is_none_or(|x| (covered, d) < (x.0, x.1)) {
+                        best = Some((covered, d, l, t));
+                    }
+                }
+                l += step;
+            }
+            t += step;
+        }
+        match best {
+            Some((covered, d, left, top)) if fixed || (covered == 0 && d <= reach) => {
+                labels.push(Label {
+                    text,
+                    anchor: (ax, ay),
+                    left,
+                    top,
+                    w: tw,
+                })
+            }
+            _ => {
+                strip.push(labels.len());
+                labels.push(Label {
+                    text,
+                    anchor: (ax, ay),
+                    left: (ax - tw / 2.0).clamp(edge, (w - tw - edge).max(edge)),
+                    // out of the way of the search for later labels until the rows are known
+                    top: -10.0 * h,
+                    w: tw,
+                });
+            }
+        }
+    }
+    // rows of the strip, filled from the picture upwards
+    let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
+    for i in strip {
+        let (l, r) = (labels[i].left, labels[i].left + labels[i].w);
+        let fits = |row: &Vec<(f32, f32)>| row.iter().all(|o| r + clear < o.0 || l > o.1 + clear);
+        let n = rows.iter().position(fits).unwrap_or(rows.len());
+        if n == rows.len() {
+            rows.push(Vec::new());
+        }
+        rows[n].push((l, r));
+        labels[i].top = -((n + 1) as f32) * (th + clear);
+    }
+    let height = if rows.is_empty() {
+        0.0
+    } else {
+        rows.len() as f32 * (th + clear) + edge
+    };
+    (labels, height)
+}
+
+/// Leader lines first, then the boxes, so that no line crosses a label. `shift` is the strip height in units.
+fn draw_labels(img: &mut Image, labels: &[Label], shift: f32) {
+    let th = LABEL_H;
+    for l in labels {
+        let (ax, ay) = (l.anchor.0, l.anchor.1 + shift);
+        let top = l.top + shift;
+        let end = (ax.clamp(l.left, l.left + l.w), ay.clamp(top, top + th));
+        line(img, (ax, ay), end, 9.0, [255, 255, 255]);
+        line(img, (ax, ay), end, 5.0, VARIANT);
+        disc(img, (ax, ay), 9.0, BLACK);
+    }
+    for l in labels {
+        let (left, top, right) = (l.left, l.top + shift, l.left + l.w);
+        // a filled box with a black rim: the strongest element of the picture
+        rect(img, left, top, right, top + th, VARIANT);
+        for (a, b) in [
+            ((left, top), (right, top)),
+            ((left, top + th), (right, top + th)),
+            ((left, top), (left, top + th)),
+            ((right, top), (right, top + th)),
+        ] {
+            line(img, a, b, 4.0, BLACK);
+        }
+        text(img, left + LABEL_PAD, top + th * 0.73, PT8, &l.text, BLACK);
+    }
+}
+
 /// One stand-alone figure, 88 mm wide: the structure view with its own legend or colorbar below.
 /// All figures of one run use the same camera, so they show the same orientation.
 pub fn figure(c: &Comparison, kind: Kind, st: &Style, dpi: f32) -> Image {
@@ -425,19 +637,39 @@ pub fn figure(c: &Comparison, kind: Kind, st: &Style, dpi: f32) -> Image {
     let has_junction = c
         .missing_in_case
         .iter()
-        .any(|&(s, e)| s > 1 && e < c.ref_seq.len());
+        .any(|&(s, e)| inside_chain(c, s, e));
     match kind {
         Kind::Overlay => {
-            items.push(item(REF, 1.0, false, "Reference"));
+            items.push(item(REF, REF_ALPHA, false, "Reference"));
             items.push(item(CASE, 1.0, false, "Case (fitted)"));
-            items.push(item(CASE, FAINT, false, "Case (not fitted)"));
-            if !c.missing_in_case.is_empty() {
-                items.push(item(REF_DARK, 1.0, false, "Absent in case"));
+            items.push(item(CASE, CASE_FAINT, false, "Case (not fitted)"));
+            // reference residues of a labelled deletion are drawn in the change color instead
+            let lost: std::collections::HashSet<usize> = shown_changes(c, st)
+                .into_iter()
+                .filter(|x| x.case_res.is_empty())
+                .flat_map(|x| x.ref_res)
+                .collect();
+            if c.missing_in_case
+                .iter()
+                .any(|&(a, b)| (a - 1..b).any(|i| !lost.contains(&i)))
+            {
+                items.push(item(REF, 1.0, false, "Absent in case"));
             }
             if has_junction {
                 items.push(item(JUNCTION, 1.0, true, "Deletion junction"));
             }
-            if !c.extra_in_case.is_empty() {
+            if !shown_changes(c, st).is_empty() {
+                items.push(item(VARIANT, 1.0, false, "Sequence change"));
+            }
+            // new residues that belong to a labelled change are drawn in the change color instead
+            let changed: std::collections::HashSet<usize> = shown_changes(c, st)
+                .into_iter()
+                .flat_map(|x| x.case_res)
+                .collect();
+            if c.extra_in_case
+                .iter()
+                .any(|&(a, b)| (a - 1..b).any(|j| !changed.contains(&j)))
+            {
                 items.push(item(EXTRA, FAINT, false, "No counterpart in reference"));
             }
             if !st.marks.is_empty() {
@@ -466,7 +698,7 @@ pub fn figure(c: &Comparison, kind: Kind, st: &Style, dpi: f32) -> Image {
                     fmt_tick(cap, 1.0)
                 ),
             ) + PT7 * 0.8;
-            items.push(item(REF, 0.35, false, "Reference"));
+            items.push(item(REF_GRAY, REF_GRAY_ALPHA, false, "Reference"));
             if c.stats.low_confidence_shifts > 0 {
                 items.push(item(UNALIGNED, 1.0, false, "Moved, low confidence"));
             }
@@ -485,14 +717,17 @@ pub fn figure(c: &Comparison, kind: Kind, st: &Style, dpi: f32) -> Image {
                 &ticks,
                 "Case pLDDT (AlphaFold confidence, 0-100)",
             ) + PT7 * 0.8;
-            items.push(item(REF, 0.35, false, "Reference"));
+            items.push(item(REF_GRAY, REF_GRAY_ALPHA, false, "Reference"));
         }
     }
     let y_end = legend(&mut key, &items, x0, x1, y);
     crop_height(&mut key, ((y_end + PT7 * 0.4) * k) as usize);
-    let mut img = Image::new(pw, view.h + key.h, [255, 255, 255, 255]);
-    blit(&mut img, &view, 0, 0);
-    blit(&mut img, &key, 0, view.h);
+    let (labels, strip) = place_labels(c, &cam, &view, st);
+    let above = (strip * k).round() as usize;
+    let mut img = Image::new(pw, above + view.h + key.h, [255, 255, 255, 255]);
+    blit(&mut img, &view, 0, above);
+    blit(&mut img, &key, 0, above + view.h);
+    draw_labels(&mut img, &labels, above as f32 / k);
     img
 }
 

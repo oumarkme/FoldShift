@@ -10,6 +10,7 @@ plugins:
 header_pages:
   - docs/EXAMPLES.md
   - docs/SERVER.md
+  - docs/BUILD.md
   - docs/METHODS.md
 relative_links:
   enabled: true
