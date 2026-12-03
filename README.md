@@ -8,8 +8,11 @@
 
 **See what a variant does to a predicted protein structure.** Version 0.8.2 · MIT license · Status: stable for daily use, Windows exe tested; macOS build and native window not tested yet.
 
-[![Download for Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0072B2?style=for-the-badge)](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_windows_x64.exe)
-[![Download for macOS Apple Silicon](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-0072B2?style=for-the-badge)](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_macos_arm64)
+<p>
+  <a href="https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_windows_x64.exe"><img src="docs/img/download_windows.svg" alt="Download for Windows x64" width="270" height="60"></a>
+  &nbsp;
+  <a href="https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_macos_arm64"><img src="docs/img/download_macos.svg" alt="Download for macOS Apple Silicon" width="270" height="60"></a>
+</p>
 
 FoldShift compares two predicted structures of the same protein, a reference and a case (for example a patient variant). It lines them up, measures how far each residue moved, and draws four figures ready for a paper (88 mm wide, 300 dpi JPEG). It also prepares the reference and case protein sequences you paste into AlphaFold Server. It never predicts structures itself.
 
