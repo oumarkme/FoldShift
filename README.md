@@ -1,7 +1,7 @@
 # FoldShift
 
 [![Release](https://img.shields.io/badge/release-v0.8.2-0072B2)](https://github.com/oumarkme/FoldShift/releases)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24522813.svg)](https://doi.org/10.5281/zenodo.24522813)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24522813-0072B2)](https://doi.org/10.5281/zenodo.24522813)
 [![License: MIT](https://img.shields.io/badge/license-MIT-009E73)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20ARM64-555555)](https://github.com/oumarkme/FoldShift/releases)
 [![Build](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml/badge.svg)](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml)
@@ -14,7 +14,7 @@ It is for clinical geneticists and biologists who need a quick answer without in
 
 ## Get started
 
-1. **Download** the program from the Releases page: `FoldShift_v0.8.2_windows_x64.exe` for Windows (a macOS Apple Silicon build is made by the GitHub workflow). No other software is needed. For other computers, [build it yourself](docs/BUILD.md).
+1. **Download** the latest version: [Windows x64](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_windows_x64.exe) or [macOS Apple Silicon](https://github.com/oumarkme/FoldShift/releases/latest/download/FoldShift_macos_arm64). No other software is needed. Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/releases). For other computers, [build it yourself](docs/BUILD.md). On macOS, first allow the file to run (not tested yet): in Terminal, `cd ~/Downloads && chmod +x FoldShift_macos_arm64 && xattr -d com.apple.quarantine FoldShift_macos_arm64`.
 2. **Double-click it.** Your browser opens the FoldShift page. Windows SmartScreen or macOS Gatekeeper may warn on first start because the program is unsigned; choose "Run anyway".
 3. **Try the built-in example:** on the **Sequences** tab, type nothing and press **Get sequences**; on the **Compare** tab, choose no file and press **Compare**. It compares human BSCL2 (NM_001122955.4) with its variant c.974dupG, p.(Ile326HisfsTer12): a frameshift that replaces residues 326-462 by 11 new ones. Over the 335 paired residues, RMSD is 17.29 Å and 36% of residues moved over 2 Å, but the reference's own models already differ by up to 12.50 Å and 83%, because large parts are predicted with low confidence. Your own files go in the two boxes.
 4. **Close the browser tab** to quit. Your comparison history is deleted when the program closes.

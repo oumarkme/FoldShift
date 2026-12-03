@@ -47,6 +47,7 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           mkdir out
-          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_${GITHUB_REF_NAME}_windows_x64.exe
-          cp artifacts/macos_arm64/FoldShift out/FoldShift_${GITHUB_REF_NAME}_macos_arm64
+          # no version in the names: README links to releases/latest/download/<name>
+          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_windows_x64.exe
+          cp artifacts/macos_arm64/FoldShift out/FoldShift_macos_arm64
           gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "FoldShift $GITHUB_REF_NAME" --generate-notes
