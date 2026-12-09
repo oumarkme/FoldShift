@@ -17,7 +17,7 @@
     const n = 48 << 20, b = new Uint8Array(n);
     for (let i = 0; i < n; i++) b[i] = (Math.imul(i, 2654435761) >>> 24) & 255;
     let sum = 0; for (let i = 0; i < n; i += 4093) sum = (sum + b[i]) % 1000000007;
-    const e = await json(await fetch('selftest/echo', { method: 'POST', body: new Blob([b]) }));
+    const e = await json(await fetch('selftest/echo', { method: 'POST', body: b }));
     check('48 MB upload intact', e.len === n && e.sum === sum, `${e.len} bytes, sum ${e.sum} (expected ${n}, ${sum})`);
     // the example files, chosen in the page's file boxes, then Compare
     const file = async (url, name) => new File([await (await fetch(url)).blob()], name, { type: 'application/zip' });

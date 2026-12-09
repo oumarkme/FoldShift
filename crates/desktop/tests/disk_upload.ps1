@@ -7,15 +7,27 @@ param([string]$Exe, [string]$Ref, [string]$Case, [string]$Work)
 $ErrorActionPreference = "Stop"
 $env:PSPLOT_HOME = "$Work\home"
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
+# a WebView2 folder of its own: a browser process still closing from an earlier start of the app (the self-test)
+# would otherwise take this window over, without the debugging port
+$env:WEBVIEW2_USER_DATA_FOLDER = "$Work\webview2"
 Remove-Item Env:FOLDSHIFT_SELFTEST -ErrorAction SilentlyContinue
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardOutput "$Work\out.txt" -RedirectStandardError "$Work\err.txt"
 try {
   $page = $null
-  for ($i = 0; $i -lt 40 -and -not $page; $i++) {
+  $seen = "nothing"
+  for ($i = 0; $i -lt 120 -and -not $page; $i++) {
     Start-Sleep -Milliseconds 500
-    try { $page = (Invoke-RestMethod "http://127.0.0.1:9333/json") | Where-Object { $_.url -like "*foldshift*" } | Select-Object -First 1 } catch {}
+    try {
+      $list = Invoke-RestMethod "http://127.0.0.1:9333/json" -TimeoutSec 2
+      $seen = ($list | ForEach-Object { $_.url }) -join ", "
+      $page = $list | Where-Object { $_.url -like "*foldshift*" } | Select-Object -First 1
+    } catch {}
   }
-  if (-not $page) { throw "no page on the debugging port" }
+  if (-not $page) {
+    "App still running: " + -not $p.HasExited
+    Get-Content "$Work\err.txt" -ErrorAction SilentlyContinue
+    throw "no page on the debugging port (pages seen: $seen)"
+  }
   $ws = New-Object System.Net.WebSockets.ClientWebSocket
   $ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
   $script:n = 0

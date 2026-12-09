@@ -260,7 +260,8 @@ addEventListener('dragover',e=>e.preventDefault());addEventListener('drop',e=>e.
 refreshFiles();
 $('#goCmp').onclick=()=>runAll();
 /* step 2: run */
-const post=fd=>fetch('api/compare',{method:'POST',body:fd}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);return j.job});
+// the form goes out as one ArrayBuffer: WKWebView hands a body with files to the app as a stream that arrives empty
+const post=async fd=>{const q=new Response(fd);return fetch('api/compare',{method:'POST',headers:{'Content-Type':q.headers.get('Content-Type')},body:await q.arrayBuffer()}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);return j.job});}
 const wait=(id,label)=>new Promise((ok,bad)=>{const t0=Date.now();const iv=setInterval(async()=>{const s=await (await fetch('api/job/'+id)).json();$('#cmpMsg').textContent=`${label} ${Math.round((Date.now()-t0)/1000)} s`;if(s.status==='done'){clearInterval(iv);ok(s.summary)}else if(s.status==='error'){clearInterval(iv);bad(new Error(s.error))}},150)});
 const mem=async f=>new File([await f.arrayBuffer()],f.name,{type:f.type});
 async function runAll(){
