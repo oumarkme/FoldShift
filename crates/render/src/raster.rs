@@ -2,14 +2,37 @@
 
 pub type V3 = [f32; 3];
 
+/// Threads FoldShift may use for drawing in all: half of what the computer offers (at least one), so that the
+/// computer stays usable while a figure is drawn.
+pub fn cpu_budget() -> usize {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).max(1)
+}
+
+thread_local! {
+    /// Threads for the drawing on this thread, set by `with_threads` (0: the whole budget).
+    static SHARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f` with at most `n` threads for each parallel step of a drawing on this thread; used when several figures
+/// are drawn at once and share the budget.
+pub fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
+    let old = SHARE.with(|s| s.replace(n.max(1)));
+    let r = f();
+    SHARE.with(|s| s.set(old));
+    r
+}
+
+/// Threads for one parallel step (the result does not depend on this number).
+fn threads() -> usize {
+    let share = SHARE.with(|s| s.get());
+    if share > 0 { share } else { cpu_budget() }.min(8)
+}
+
 /// Run `f(first_row, rows)` on bands of whole rows of `data` (`row_len` values per row) in parallel threads.
 /// Every row is handled by exactly one call and the bands do not overlap, so the result equals a serial loop.
 pub fn par_rows<T: Send>(data: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let rows = data.len() / row_len.max(1);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(8)
-        .min(rows.max(1));
+    let threads = threads().min(rows.max(1));
     if threads <= 1 || rows < 64 {
         f(0, data);
         return;
@@ -289,9 +312,7 @@ impl Frame {
     /// pixel gets exactly the result of drawing them one after the other.
     pub fn tris(&mut self, list: &[Tri]) {
         let (w, h, look) = (self.w, self.h, self.look());
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(8);
+        let threads = threads();
         if threads <= 1 || h < 64 || list.len() < 2000 {
             for t in list {
                 raster_tri(&look, w, h, 0, &mut self.depth, &mut self.img.rgba, t);

@@ -9,7 +9,6 @@ plugins:
   - jekyll-default-layout
 header_pages:
   - docs/EXAMPLES.md
-  - docs/SERVER.md
   - docs/BUILD.md
   - docs/METHODS.md
 relative_links:
@@ -25,6 +24,5 @@ exclude:
   - examples
   - Cargo.toml
   - Cargo.lock
-  - Dockerfile
   - rust-toolchain.toml
   - THIRD_PARTY_NOTICES.md

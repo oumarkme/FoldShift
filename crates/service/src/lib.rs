@@ -1,124 +1,108 @@
-// On Windows the app is a GUI program: no console window opens. Output still reaches a redirected file.
-#![cfg_attr(windows, windows_subsystem = "windows")]
-//! FoldShift: local server (127.0.0.1 only) with a one-page UI. Exits when the page is closed.
+//! FoldShift service: every action of the page (sequences, comparisons, rotating view, history), independent of how
+//! requests arrive. The desktop app passes them in through its own URL scheme, the test server over HTTP.
 
 use psplot_core::compare::{
     align_sequences, changes_between, compare, distance_table_csv, limits, marked_rows,
     plain_summary, sequence_changes, Comparison, Options,
 };
-use psplot_core::structure::{load_any, transform_cif, transform_pdb};
+use psplot_core::structure::{load_any, transform_cif, transform_pdb, AfResult};
 use psplot_core::transcript::{
     from_sequence, get_transcript, is_accession, is_ensembl, read_ds_cache, read_query,
 };
 use psplot_core::variants::{apply_variants, VariantError};
 use psplot_render::{
-    encode_jpeg, figure, profile_figure, view_data, Kind, Style, PREVIEW_DPI, PRINT_DPI,
+    cpu_budget, encode_jpeg, figure, profile_figure, view_data, with_threads, Kind, Style,
+    PREVIEW_DPI, PRINT_DPI,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Cursor;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tiny_http::{Header, Method, Request, Response, Server};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const INDEX: &str = include_str!("../index.html");
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The page, embedded in the program.
+pub const INDEX: &str = include_str!("../page/index.html");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A finished comparison kept in memory so the rotating view is quick.
 type Cached = Arc<(Comparison, Params)>;
 
-struct State {
-    runs: PathBuf,
-    server: Option<ServerCfg>,
+/// One request from the page. `path` starts with `/`; `query` is the text after `?`.
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// The answer to a request. `filename` is set for a picture made to be saved.
+pub struct Response {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+    pub filename: Option<&'static str>,
+}
+
+impl Response {
+    fn new(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        Response {
+            status,
+            content_type,
+            body,
+            filename: None,
+        }
+    }
+
+    fn empty(status: u16) -> Self {
+        Response::new(status, "text/plain", Vec::new())
+    }
+}
+
+pub struct State {
+    /// Runs of this session, `<home>/runs/s<pid>_<ms>`; deleted when the app quits.
+    pub runs: PathBuf,
     cache: PathBuf,
     jobs: Mutex<HashMap<String, Value>>,
     busy: AtomicUsize,
-    last_ping: AtomicI64, // ms since start
-    bye_at: AtomicI64,    // ms since start, 0 = none
-    seen: AtomicBool,
-    start: Instant,
     counter: AtomicUsize,
     cache_cmp: Mutex<Vec<(String, Cached)>>,
 }
 
-/// Settings of the shared server mode (`--server` or `PSPLOT_SERVER=1`), for use in a container.
-struct ServerCfg {
-    password: Option<String>,
-    max_upload: usize,
-    max_jobs: usize,
-    keep_days: u64,
-}
-
-thread_local! {
-    /// Browser session of the request being handled (server mode only).
-    static SID: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-
 impl State {
-    /// Folder with the runs of the current request: the shared folder on a desktop, one folder per browser session on a server.
-    fn dir(&self) -> PathBuf {
-        if self.server.is_some() {
-            SID.with(|s| self.runs.join(s.borrow().as_str()))
-        } else {
-            self.runs.clone()
-        }
-    }
-}
-
-fn random_hex(n: usize) -> String {
-    use std::io::Read as _;
-    let mut b = vec![0u8; n];
-    let ok = std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .is_ok();
-    if !ok {
-        let t = SystemTime::now()
+    /// A new session under `home` (see `data_home`). Folders left by crashed sessions (older than 12 h) are removed;
+    /// a session that is still open in another window is never touched.
+    pub fn new(home: &Path) -> State {
+        let sessions = home.join("runs");
+        remove_old_sessions(&sessions);
+        let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        for (i, x) in b.iter_mut().enumerate() {
-            *x = ((t >> ((i % 16) * 8)) as u8)
-                ^ (i as u8).wrapping_mul(131)
-                ^ std::process::id() as u8;
-        }
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn b64_decode(t: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    for c in t.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => continue,
+            .map_or(0, |d| d.as_millis());
+        let st = State {
+            runs: sessions.join(format!("s{}_{stamp}", std::process::id())),
+            cache: home.join("cache"),
+            jobs: Mutex::new(HashMap::new()),
+            busy: AtomicUsize::new(0),
+            counter: AtomicUsize::new(0),
+            cache_cmp: Mutex::new(Vec::new()),
         };
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
+        let _ = std::fs::create_dir_all(&st.runs);
+        st
     }
-    out
+
+    /// Number of comparisons being drawn now.
+    pub fn busy(&self) -> usize {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.runs.clone()
+    }
 }
 
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-fn now_ms(st: &State) -> i64 {
-    st.start.elapsed().as_millis() as i64
-}
-
-fn data_home() -> PathBuf {
+/// The folder for runs and the transcript cache: `PSPLOT_HOME`, else the usual place for app data.
+pub fn data_home() -> PathBuf {
     if let Ok(p) = std::env::var("PSPLOT_HOME") {
         return PathBuf::from(p);
     }
@@ -140,13 +124,11 @@ fn data_home() -> PathBuf {
     }
 }
 
-fn json_resp(code: u16, v: Value) -> Response<Cursor<Vec<u8>>> {
-    Response::from_string(v.to_string())
-        .with_status_code(code)
-        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+fn json_resp(code: u16, v: Value) -> Response {
+    Response::new(code, "application/json", v.to_string().into_bytes())
 }
 
-fn err(code: u16, m: &str) -> Response<Cursor<Vec<u8>>> {
+fn err(code: u16, m: &str) -> Response {
     json_resp(code, json!({ "error": m }))
 }
 
@@ -197,10 +179,22 @@ fn multipart(body: &[u8], ctype: &str) -> Vec<Part> {
 }
 
 // ---------------------------------------------------------------- handlers
-fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
+fn sequence(st: &State, body: &[u8]) -> Response {
     let Ok(d) = serde_json::from_slice::<Value>(body) else {
         return err(400, "Bad request.");
     };
+    match sequences(&st.cache, &d) {
+        Ok(v) => json_resp(200, v),
+        Err(e) => json_resp(400, e),
+    }
+}
+
+/// Reference and case protein of a transcript and its variants. `d` holds what the page sends: `transcript` (an
+/// NM_ or ENST ID, maybe with a variant), or `sequence` (pasted DNA or protein), `variants` (one per line, or
+/// separated by `,` or `;`), or `example: true`. `cache` is the transcript cache folder. An error is a JSON object
+/// with `error` (and `paste: true` when the ID could not be looked up).
+pub fn sequences(cache: &Path, d: &Value) -> Result<Value, Value> {
+    let fail = |m: &str| json!({ "error": m });
     let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
     // nothing typed at all: the page asks for the example, which needs no download
     let example = d["example"].as_bool() == Some(true);
@@ -211,12 +205,12 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
     } else if own {
         from_sequence(&s("sequence"))
     } else {
-        get_transcript(&s("transcript"), &st.cache)
+        get_transcript(&s("transcript"), cache)
     };
     let tx = match tx {
         Ok(t) => t,
         // an ID that cannot be looked up: the page asks for the sequence instead
-        Err(e) => return json_resp(400, json!({ "error": e.0, "paste": !own })),
+        Err(e) => return Err(json!({ "error": e.0, "paste": !own })),
     };
     // a variant pasted together with the ID, as in NM_000558.5:c.179G>A
     // (kept when the user then pastes the sequence themselves)
@@ -238,10 +232,9 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
         if variants.trim().is_empty() {
             variants = v;
         } else if variants.trim() != v {
-            return err(
-                400,
+            return Err(fail(
                 "A variant is typed in the ID box and another in the variant box. Keep one.",
-            );
+            ));
         }
     }
     let vs: Vec<String> = variants
@@ -262,19 +255,16 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
                 tx.accession.split('.').next() == Some(id.as_str())
             };
             if (is_accession(&id) || is_ensembl(&id)) && !same {
-                return err(
-                    400,
-                    &format!(
-                        "{v} is written for {id}, but the sequence is {}.",
-                        tx.accession
-                    ),
-                );
+                return Err(fail(&format!(
+                    "{v} is written for {id}, but the sequence is {}.",
+                    tx.accession
+                )));
             }
         }
     }
     let mut res = match apply_variants(&tx, &vs) {
         Ok(r) => r,
-        Err(e) => return err(400, &e.0),
+        Err(e) => return Err(fail(&e.0)),
     };
     if own && tx.cds_start > 0 && !tx.mrna.is_empty() {
         res.notes.push(format!(
@@ -303,15 +293,12 @@ fn sequence(st: &State, body: &[u8]) -> Response<Cursor<Vec<u8>>> {
     let numbers: Vec<i32> = (1..=rs.len() as i32).collect();
     let changes = changes_between(rs, cs, &align_sequences(rs, cs, true), &numbers, false)
         .unwrap_or_default();
-    json_resp(
-        200,
-        json!({
-            "changes": changes,
-            "gene": gene, "accession": tx.accession, "definition": tx.definition,
-            "reference": tx.protein, "case": res.protein, "changed": res.changed, "notes": res.notes,
-            "variants": res.variants, "ref_name": ref_name, "case_name": case_name
-        }),
-    )
+    Ok(json!({
+        "changes": changes,
+        "gene": gene, "accession": tx.accession, "definition": tx.definition,
+        "reference": tx.protein, "case": res.protein, "changed": res.changed, "notes": res.notes,
+        "variants": res.variants, "ref_name": ref_name, "case_name": case_name
+    }))
 }
 
 struct Params {
@@ -324,7 +311,7 @@ struct Params {
 /// Residue numbers typed by the user (marks, zoom, alignment region) are numbers of the reference file, such as 508 for
 /// Phe508. Turn them into positions 1, 2, 3, ... of the loaded reference. Numbers that are not in the file are dropped.
 /// Files whose numbers repeat (several chains) keep the position meaning.
-fn apply_numbering(p: &mut Params, r: &psplot_core::structure::AfResult) {
+fn apply_numbering(p: &mut Params, r: &AfResult) {
     let nums = psplot_core::compare::numbering(&r.models[r.best()].resnums);
     if nums.iter().enumerate().all(|(i, &n)| n == i as i32 + 1) {
         return;
@@ -461,11 +448,7 @@ fn write(dir: &Path, name: &str, data: &[u8]) -> Result<(), String> {
 
 /// Load the saved upload of one side ("ref" or "case"): `<side>.zip` holds the structure file or zip
 /// (whatever its type), `<side>.name` its original name, `<side>.pae` an optional PAE file.
-fn load_side(
-    dir: &Path,
-    side: &str,
-    label: &str,
-) -> Result<psplot_core::structure::AfResult, String> {
+fn load_side(dir: &Path, side: &str, label: &str) -> Result<AfResult, String> {
     let bytes = std::fs::read(dir.join(format!("{side}.zip")))
         .map_err(|e| format!("Could not open the {label} file: {e}"))?;
     let name = std::fs::read_to_string(dir.join(format!("{side}.name"))).unwrap_or_default();
@@ -474,41 +457,41 @@ fn load_side(
 }
 
 /// Read one side and keep the chosen chains.
-fn load_one(
-    dir: &Path,
-    side: &str,
-    label: &str,
-    chains: &str,
-) -> Result<psplot_core::structure::AfResult, String> {
+fn load_one(dir: &Path, side: &str, label: &str, chains: &str) -> Result<AfResult, String> {
     let mut a = load_side(dir, side, label)?;
     a.keep_chains(chains)
         .map_err(|e| format!("{label} file: {e}"))?;
     Ok(a)
 }
 
-/// Read the reference and the case at the same time.
-fn load_pair(
-    dir: &Path,
-    chains: &str,
-) -> Result<
-    (
-        psplot_core::structure::AfResult,
-        psplot_core::structure::AfResult,
-    ),
-    String,
-> {
+/// Run `a` and `b` at the same time when the thread budget allows two threads, else one after the other.
+fn both<A: Send, B>(
+    a: impl FnOnce() -> Result<A, String> + Send,
+    b: impl FnOnce() -> Result<B, String>,
+) -> Result<(A, B), String> {
+    if cpu_budget() < 2 {
+        return Ok((a()?, b()?));
+    }
     std::thread::scope(|sc| {
-        let r = sc.spawn(|| load_one(dir, "ref", "Reference", chains));
-        let c = load_one(dir, "case", "Case", chains);
-        let r = r
+        let ha = sc.spawn(a);
+        let rb = b();
+        let ra = ha
             .join()
             .unwrap_or_else(|_| Err("Internal error while reading the file.".into()));
-        Ok((r?, c?))
+        Ok((ra?, rb?))
     })
 }
 
+/// Read the reference and the case.
+fn load_pair(dir: &Path, chains: &str) -> Result<(AfResult, AfResult), String> {
+    both(
+        || load_one(dir, "ref", "Reference", chains),
+        || load_one(dir, "case", "Case", chains),
+    )
+}
+
 /// Compared when the user chooses no file: BSCL2 (NM_001122955.4) and c.974dupG, p.(Ile326HisfsTer12), reduced
-/// AlphaFold Server results (see crates/app/assets/README.md).
+/// AlphaFold Server results (see crates/service/assets/README.md).
 const EXAMPLE_REFERENCE: &[u8] = include_bytes!("../assets/demo-bscl2_reference.zip");
 const EXAMPLE_CASE: &[u8] = include_bytes!("../assets/demo-bscl2_case.zip");
 
@@ -524,10 +507,53 @@ const SIDE_FILES: [&str; 6] = [
     "case.pae",
 ];
 
-fn run_job(st: &State, id: &str, dir: &Path, mut p: Params) -> Result<Value, String> {
+fn run_job(st: &State, id: &str, dir: &Path, p: Params) -> Result<Value, String> {
     let (r, c) = load_pair(dir, p.raw.get("chains").map_or("", |s| s.as_str()))?;
-    apply_numbering(&mut p, &r);
-    let cmp = compare(&r, &c, &p.opt)?;
+    let (cmp, p, summary) = analyze(dir, &r, &c, p)?;
+    remember(st, id, cmp, p);
+    Ok(summary)
+}
+
+/// One input structure for `compare_files`: the file (zip, mmCIF or PDB), its name, and an optional PAE file.
+pub struct Input {
+    pub data: Vec<u8>,
+    pub name: String,
+    pub pae: Option<Vec<u8>>,
+}
+
+/// Compare two structures and write every output of a run into `dir` (figures, tables, aligned model,
+/// `summary.json`, `summary.txt`, `params.json`). `fields` are the page's form fields (`chains`, `mark`, `focus`,
+/// `fit_region`, `min_plddt`, `cutoff`, `cap`, `pairing`, `view`, `annot`, `plddt`, `yaw`, `pitch`, `roll`, `zoom`,
+/// `ref_name`, `case_name`); missing ones take their defaults. Returns the summary.
+pub fn compare_files(
+    dir: &Path,
+    reference: &Input,
+    case: &Input,
+    fields: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let p = parse_params(fields)?;
+    let chains = fields.get("chains").map_or("", |s| s.as_str());
+    let load = |i: &Input, label: &str| -> Result<AfResult, String> {
+        let mut a = load_any(&i.data, &i.name, i.pae.as_deref())
+            .map_err(|e| format!("{label} file: {e}"))?;
+        a.keep_chains(chains)
+            .map_err(|e| format!("{label} file: {e}"))?;
+        Ok(a)
+    };
+    let (r, c) = both(|| load(reference, "Reference"), || load(case, "Case"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    Ok(analyze(dir, &r, &c, p)?.2)
+}
+
+/// Compare loaded structures and write the outputs into `dir`.
+fn analyze(
+    dir: &Path,
+    r: &AfResult,
+    c: &AfResult,
+    mut p: Params,
+) -> Result<(Comparison, Params, Value), String> {
+    apply_numbering(&mut p, r);
+    let cmp = compare(r, c, &p.opt)?;
     outputs(dir, &cmp, &p)?;
     let mut raw = p.raw.clone();
     raw.remove("from_job");
@@ -566,8 +592,7 @@ fn run_job(st: &State, id: &str, dir: &Path, mut p: Params) -> Result<Value, Str
         "summary.json",
         serde_json::to_string_pretty(&summary).unwrap().as_bytes(),
     )?;
-    remember(st, id, cmp, p);
-    Ok(summary)
+    Ok((cmp, p, summary))
 }
 
 fn remember(st: &State, id: &str, cmp: Comparison, p: Params) {
@@ -615,7 +640,7 @@ fn query_param(q: &str, key: &str) -> Option<String> {
 /// A picture of a finished run from any angle:
 /// `/api/view?job=..&kind=overlay|distance|plddt&yaw=..&pitch=..&roll=..&zoom=..`. The viewer gets a square frame of
 /// fixed size; with `dl` the picture is cropped like the other figures.
-fn view_response(st: &State, q: &str) -> Response<Cursor<Vec<u8>>> {
+fn view_response(st: &State, q: &str) -> Response {
     let id = query_param(q, "job").unwrap_or_default();
     let cp = match comparison_of(st, &id) {
         Ok(v) => v,
@@ -644,29 +669,23 @@ fn view_response(st: &State, q: &str) -> Response<Cursor<Vec<u8>>> {
     } else {
         PREVIEW_DPI
     };
-    let img = figure(&cp.0, kind, &style, dpi);
-    let mut r = Response::from_data(encode_jpeg(&img, dpi))
-        .with_status_code(200)
-        .with_header(Header::from_bytes("Content-Type", "image/jpeg").unwrap());
+    let img = {
+        let _drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
+        figure(&cp.0, kind, &style, dpi)
+    };
+    let mut r = Response::new(200, "image/jpeg", encode_jpeg(&img, dpi));
     if query_param(q, "dl").is_some() {
-        let name = match kind {
+        r.filename = Some(match kind {
             Kind::Overlay => "overlay_this_view.jpeg",
             Kind::Distance => "distance_map_this_view.jpeg",
             Kind::Plddt => "confidence_map_this_view.jpeg",
-        };
-        r = r.with_header(
-            Header::from_bytes(
-                "Content-Disposition",
-                format!("attachment; filename=\"{name}\""),
-            )
-            .unwrap(),
-        );
+        });
     }
     r
 }
 
 /// Coordinates, colors and the camera of a run, for the page's own fast rotation.
-fn viewdata_response(st: &State, q: &str) -> Response<Cursor<Vec<u8>>> {
+fn viewdata_response(st: &State, q: &str) -> Response {
     let id = query_param(q, "job").unwrap_or_default();
     let cp = match comparison_of(st, &id) {
         Ok(v) => v,
@@ -691,9 +710,7 @@ fn viewdata_response(st: &State, q: &str) -> Response<Cursor<Vec<u8>>> {
         })
         .collect();
     let body = json!({"axes": d.axes, "center": d.center, "half": d.half, "chains": chains});
-    Response::from_data(body.to_string())
-        .with_status_code(200)
-        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+    json_resp(200, body)
 }
 
 /// Earlier runs, newest first, for the History list.
@@ -729,30 +746,46 @@ fn history(st: &State) -> Value {
     Value::Array(rows.into_iter().take(50).map(|r| r.1).collect())
 }
 
+/// One drawing at a time in the whole program (a comparison's figures, or a rotated view), so that FoldShift never
+/// uses more than `cpu_budget()` threads.
+static DRAWING: Mutex<()> = Mutex::new(());
+
 fn outputs(dir: &Path, c: &Comparison, p: &Params) -> Result<(), String> {
-    // one stand-alone 88 mm JPEG per figure at PRINT_DPI; the figures are drawn at the same time
-    // (a frame needs about 100 MB while it is drawn), each on its own thread
-    let mut kinds = vec![("overlay", Kind::Overlay), ("distance_map", Kind::Distance)];
+    // one stand-alone 88 mm JPEG per figure at PRINT_DPI. Figures are drawn side by side and share the thread
+    // budget (a frame needs about 100 MB while it is drawn).
+    let mut names = vec!["overlay", "distance_map"];
     if p.style.plddt_panel && c.ref_model.has_conf && c.case_model.has_conf {
-        kinds.push(("confidence_map", Kind::Plddt));
+        names.push("confidence_map");
     }
+    names.push("distance_profile");
+    let draw = |n: &str| {
+        let img = match n {
+            "overlay" => figure(c, Kind::Overlay, &p.style, PRINT_DPI),
+            "distance_map" => figure(c, Kind::Distance, &p.style, PRINT_DPI),
+            "confidence_map" => figure(c, Kind::Plddt, &p.style, PRINT_DPI),
+            _ => profile_figure(c, &p.style, PRINT_DPI),
+        };
+        write(dir, &format!("{n}.jpeg"), &encode_jpeg(&img, PRINT_DPI))
+    };
+    let budget = cpu_budget();
+    let side_by_side = names.len().min(budget);
+    let each = (budget / side_by_side).max(1);
+    let queue = Mutex::new(names.into_iter());
+    let _drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
     let results: Vec<Result<(), String>> = std::thread::scope(|sc| {
-        let mut hs: Vec<_> = kinds
-            .iter()
-            .map(|&(n, k)| {
-                sc.spawn(move || {
-                    let img = figure(c, k, &p.style, PRINT_DPI);
-                    write(dir, &format!("{n}.jpeg"), &encode_jpeg(&img, PRINT_DPI))
+        let hs: Vec<_> = (0..side_by_side)
+            .map(|_| {
+                sc.spawn(|| {
+                    with_threads(each, || loop {
+                        let next = queue.lock().unwrap().next();
+                        match next {
+                            Some(n) => draw(n)?,
+                            None => return Ok(()),
+                        }
+                    })
                 })
             })
             .collect();
-        hs.push(sc.spawn(move || {
-            write(
-                dir,
-                "distance_profile.jpeg",
-                &encode_jpeg(&profile_figure(c, &p.style, PRINT_DPI), PRINT_DPI),
-            )
-        }));
         hs.into_iter()
             .map(|h| {
                 h.join()
@@ -817,7 +850,7 @@ fn save_side(
     }
 }
 
-fn compare_start(st: &Arc<State>, body: &[u8], ctype: &str) -> Response<Cursor<Vec<u8>>> {
+fn compare_start(st: &Arc<State>, body: &[u8], ctype: &str) -> Response {
     let parts = multipart(body, ctype);
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -826,17 +859,6 @@ fn compare_start(st: &Arc<State>, body: &[u8], ctype: &str) -> Response<Cursor<V
             files.insert(p.name, p.data);
         } else {
             fields.insert(p.name, String::from_utf8_lossy(&p.data).to_string());
-        }
-    }
-    if let Some(cfg) = &st.server {
-        if st.busy.load(Ordering::SeqCst) >= cfg.max_jobs {
-            return err(
-                503,
-                "The server is busy with other comparisons. Try again in a minute.",
-            );
-        }
-        if body.len() > cfg.max_upload {
-            return err(413, "The upload is too large for this server.");
         }
     }
     let params = match parse_params(&fields) {
@@ -848,14 +870,10 @@ fn compare_start(st: &Arc<State>, body: &[u8], ctype: &str) -> Response<Cursor<V
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let id = if st.server.is_some() {
-        random_hex(5)
-    } else {
-        format!(
-            "{:010x}",
-            (stamp as u64 ^ (n as u64).wrapping_mul(0x9E37_79B9)) & 0xFF_FFFF_FFFF
-        )
-    };
+    let id = format!(
+        "{:010x}",
+        (stamp as u64 ^ (n as u64).wrapping_mul(0x9E37_79B9)) & 0xFF_FFFF_FFFF
+    );
     let dir = st.dir().join(&id);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return err(500, &format!("Could not create the output folder: {e}"));
@@ -958,7 +976,7 @@ fn mime(name: &str) -> &'static str {
 
 /// Forget everything of this session: the saved runs (history), the finished jobs and the cached comparisons.
 /// The transcript cache stays (it only saves a download). Refused while a comparison is running.
-fn reset(st: &State) -> Response<Cursor<Vec<u8>>> {
+fn reset(st: &State) -> Response {
     if st.busy.load(Ordering::SeqCst) > 0 {
         return err(
             409,
@@ -974,9 +992,7 @@ fn reset(st: &State) -> Response<Cursor<Vec<u8>>> {
                 .collect()
         })
         .unwrap_or_default();
-    if st.server.is_some() {
-        let _ = std::fs::remove_dir_all(&dir);
-    } else if let Ok(rd) = std::fs::read_dir(&dir) {
+    if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let _ = if e.path().is_dir() {
                 std::fs::remove_dir_all(e.path())
@@ -993,321 +1009,8 @@ fn reset(st: &State) -> Response<Cursor<Vec<u8>>> {
     json_resp(200, json!({ "cleared": ids.len() }))
 }
 
-fn hdr(req: &Request, n: &str) -> String {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n))
-        .map(|h| h.value.to_string())
-        .unwrap_or_default()
-}
-
-/// tiny_http 0.12 can leave a new connection waiting for as long as another one stays open (a race in its thread
-/// pool: two connections arriving together are both given to one idle thread), so that a figure never loads. Each new
-/// connection makes a free thread take what is waiting; this makes one twice a second and closes it at once.
-fn keep_serving(mut own: std::net::SocketAddr) {
-    if own.ip().is_unspecified() {
-        own.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
-    }
-    loop {
-        std::thread::sleep(Duration::from_millis(500));
-        let _ = std::net::TcpStream::connect_timeout(&own, Duration::from_secs(1));
-    }
-}
-
-fn handle(st: &Arc<State>, mut req: Request) {
-    let full = req.url().to_string();
-    let (url, query) = full.split_once('?').unwrap_or((full.as_str(), ""));
-    let (url, query) = (url.to_string(), query.to_string());
-    let method = req.method().clone();
-    let ctype = hdr(&req, "Content-Type");
-    let mut new_cookie = None;
-    if let Some(cfg) = &st.server {
-        if url == "/healthz" {
-            let _ = req.respond(Response::from_string("ok"));
-            return;
-        }
-        if let Some(pw) = &cfg.password {
-            let auth = hdr(&req, "Authorization");
-            let given = auth
-                .strip_prefix("Basic ")
-                .map(|b| b64_decode(b.trim()))
-                .unwrap_or_default();
-            let given_pw = given
-                .split(|&c| c == b':')
-                .skip(1)
-                .collect::<Vec<_>>()
-                .join(&b':');
-            if !same_secret(&given_pw, pw.as_bytes()) {
-                std::thread::sleep(Duration::from_secs(1));
-                let _ = req.respond(
-                    Response::from_string("Password needed.")
-                        .with_status_code(401)
-                        .with_header(
-                            Header::from_bytes("WWW-Authenticate", "Basic realm=\"FoldShift\"")
-                                .unwrap(),
-                        ),
-                );
-                return;
-            }
-        }
-        let sid = hdr(&req, "Cookie")
-            .split(';')
-            .filter_map(|c| c.trim().strip_prefix("psid="))
-            .find(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(str::to_string);
-        let sid = sid.unwrap_or_else(|| {
-            let v = random_hex(16);
-            new_cookie = Some(v.clone());
-            v
-        });
-        SID.with(|s| *s.borrow_mut() = sid);
-        if req.body_length().is_some_and(|n| n > cfg.max_upload) {
-            let _ = req.respond(err(413, "The upload is too large for this server."));
-            return;
-        }
-    }
-    let mut body = Vec::new();
-    if method == Method::Post {
-        let max = st.server.as_ref().map_or(u64::MAX, |c| c.max_upload as u64);
-        let _ = req
-            .as_reader()
-            .take(max.saturating_add(1))
-            .read_to_end(&mut body);
-    }
-    let now = now_ms(st);
-    let resp: Response<Cursor<Vec<u8>>> = match (method, url.as_str()) {
-        (Method::Get, "/") => Response::from_string(INDEX)
-            .with_header(Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap()),
-        (Method::Get, "/api/version") => json_resp(200, json!({ "version": VERSION })),
-        (Method::Post, "/api/ping") => {
-            st.last_ping.store(now, Ordering::SeqCst);
-            st.bye_at.store(0, Ordering::SeqCst);
-            st.seen.store(true, Ordering::SeqCst);
-            Response::from_data(Vec::new()).with_status_code(204)
-        }
-        (Method::Post, "/api/bye") => {
-            st.bye_at.store(now + 5000, Ordering::SeqCst);
-            Response::from_data(Vec::new()).with_status_code(204)
-        }
-        (Method::Post, "/api/reset") => reset(st),
-        (Method::Get, "/api/history") => json_resp(200, history(st)),
-        (Method::Get, "/api/viewdata") => viewdata_response(st, &query),
-        (Method::Get, "/api/view") => view_response(st, &query),
-        (Method::Post, "/api/sequence") => sequence(st, &body),
-        (Method::Post, "/api/compare") => compare_start(st, &body, &ctype),
-        (Method::Get, u) if u.starts_with("/api/job/") => {
-            let id = &u["/api/job/".len()..];
-            let mine = valid_id(id) && st.dir().join(id).is_dir();
-            let mem = if mine {
-                st.jobs.lock().unwrap().get(id).cloned()
-            } else {
-                None
-            };
-            let disk = || {
-                let sj = std::fs::read_to_string(st.dir().join(id).join("summary.json")).ok()?;
-                let p = std::fs::read_to_string(st.dir().join(id).join("params.json"))
-                    .unwrap_or_default();
-                Some(
-                    json!({ "status": "done", "summary": serde_json::from_str::<Value>(&sj).ok()?,
-                    "params": serde_json::from_str::<Value>(&p).unwrap_or(Value::Null) }),
-                )
-            };
-            // a finished run is read from its folder, which also holds the options the page restores
-            let unfinished = mem.filter(|v| v["status"] != "done");
-            match unfinished.or_else(|| if mine { disk() } else { None }) {
-                Some(v) => json_resp(200, v),
-                None => err(404, "Unknown job."),
-            }
-        }
-        (Method::Get, u) if u.starts_with("/runs/") => {
-            let rest = &u["/runs/".len()..];
-            let (id, name) = rest.split_once('/').unwrap_or(("", ""));
-            if valid_id(id) && !name.contains('/') && !name.contains("..") && !name.contains('\\') {
-                match std::fs::read(st.dir().join(id).join(name)) {
-                    Ok(d) => Response::from_data(d)
-                        .with_header(Header::from_bytes("Content-Type", mime(name)).unwrap()),
-                    Err(_) => Response::from_data(Vec::new()).with_status_code(404),
-                }
-            } else {
-                Response::from_data(Vec::new()).with_status_code(404)
-            }
-        }
-        _ => Response::from_data(Vec::new()).with_status_code(404),
-    };
-    let mut resp = resp.with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-    if let (Some(c), Some(cfg)) = (new_cookie, &st.server) {
-        resp = resp.with_header(
-            Header::from_bytes(
-                "Set-Cookie",
-                format!(
-                    "psid={c}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-                    cfg.keep_days * 86400
-                ),
-            )
-            .unwrap(),
-        );
-    }
-    let _ = req.respond(resp);
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version") {
-        println!("FoldShift {VERSION}");
-        return;
-    }
-    let no_browser = args.iter().any(|a| a == "--no-browser");
-    let env_num = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
-    let server_cfg = (args.iter().any(|a| a == "--server")
-        || std::env::var("PSPLOT_SERVER").is_ok_and(|v| v == "1"))
-    .then(|| ServerCfg {
-        password: std::env::var("PSPLOT_PASSWORD")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        max_upload: (env_num("PSPLOT_MAX_UPLOAD_MB", 200) as usize) << 20,
-        max_jobs: env_num("PSPLOT_MAX_JOBS", 4).max(1) as usize,
-        keep_days: env_num("PSPLOT_KEEP_DAYS", 7).max(1),
-    });
-    let port: u16 = args
-        .iter()
-        .position(|a| a == "--port")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(0);
-    let home = data_home();
-    // Comparisons live in a folder of this session only and are deleted when the app quits.
-    // Folders left by a crashed session (older than 12 h) are removed at start; a session that
-    // is still open in another window is never touched.
-    let sessions = home.join("runs");
-    if server_cfg.is_none() {
-        remove_old_sessions(&sessions);
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let st = Arc::new(State {
-        runs: if server_cfg.is_some() {
-            sessions.join("server")
-        } else {
-            sessions.join(format!("s{}_{stamp}", std::process::id()))
-        },
-        server: server_cfg,
-        cache: home.join("cache"),
-        jobs: Mutex::new(HashMap::new()),
-        busy: AtomicUsize::new(0),
-        last_ping: AtomicI64::new(0),
-        bye_at: AtomicI64::new(0),
-        seen: AtomicBool::new(false),
-        start: Instant::now(),
-        counter: AtomicUsize::new(0),
-        cache_cmp: Mutex::new(Vec::new()),
-    });
-    let _ = std::fs::create_dir_all(&st.runs);
-    let bind = if st.server.is_some() {
-        std::env::var("PSPLOT_BIND")
-            .unwrap_or_else(|_| format!("0.0.0.0:{}", if port > 0 { port } else { 8080 }))
-    } else {
-        format!("127.0.0.1:{port}")
-    };
-    let server = Arc::new(Server::http(bind).unwrap_or_else(|e| {
-        eprintln!("Cannot start the local server: {e}");
-        std::process::exit(1);
-    }));
-    let addr = server
-        .server_addr()
-        .to_ip()
-        .map(|a| a.to_string())
-        .unwrap_or_default();
-    let url = format!("http://{addr}/");
-    println!("FoldShift {VERSION} is running at {url}\nClose the browser tab to quit.");
-    if let Some(cfg) = &st.server {
-        println!(
-            "Server mode: runs are kept {} days per browser session, uploads up to {} MB, {} jobs at once, {}.",
-            cfg.keep_days,
-            cfg.max_upload >> 20,
-            cfg.max_jobs,
-            if cfg.password.is_some() { "password required" } else { "no password" }
-        );
-        let st2 = Arc::clone(&st);
-        std::thread::spawn(move || loop {
-            expire_sessions(&st2);
-            std::thread::sleep(Duration::from_secs(3600));
-        });
-    }
-    for _ in 0..4 {
-        let (srv, st) = (Arc::clone(&server), Arc::clone(&st));
-        std::thread::spawn(move || {
-            while let Ok(req) = srv.recv() {
-                let st = Arc::clone(&st);
-                std::thread::spawn(move || handle(&st, req));
-            }
-        });
-    }
-    if let Some(own) = server.server_addr().to_ip() {
-        std::thread::spawn(move || keep_serving(own));
-    }
-    if st.server.is_some() {
-        loop {
-            std::thread::sleep(Duration::from_secs(3600));
-        }
-    }
-    let want_window = cfg!(all(feature = "window", any(windows, target_os = "macos")))
-        && !args.iter().any(|a| a == "--browser")
-        && !no_browser;
-    if want_window {
-        let st2 = Arc::clone(&st);
-        std::thread::spawn(move || {
-            watchdog(&st2);
-            remove_session(&st2);
-            std::process::exit(0);
-        });
-        #[cfg(all(feature = "window", any(windows, target_os = "macos")))]
-        if native_window(&url) {
-            remove_session(&st);
-            return; // window closed
-        }
-        // the window could not be made (for example no WebView2): use the browser instead
-        if open::that(&url).is_err() {
-            println!("Open this address in a web browser: {url}");
-        }
-        loop {
-            std::thread::sleep(Duration::from_secs(3600));
-        }
-    }
-    if !no_browser && open::that(&url).is_err() {
-        println!("Open this address in a web browser: {url}");
-    }
-    watchdog(&st);
-    remove_session(&st);
-}
-
-/// Server mode: delete browser-session folders that were not used for `keep_days` days.
-fn expire_sessions(st: &State) {
-    let Some(cfg) = &st.server else { return };
-    let Ok(rd) = std::fs::read_dir(&st.runs) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|d| d > Duration::from_secs(cfg.keep_days * 86400));
-        let name = e.file_name().to_string_lossy().to_string();
-        if old && name.len() == 32 && e.path().is_dir() && st.busy.load(Ordering::SeqCst) == 0 {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
-    }
-}
-
 /// Delete this session's comparisons (history) when the app quits.
-fn remove_session(st: &State) {
+pub fn remove_session(st: &State) {
     if st
         .runs
         .file_name()
@@ -1335,52 +1038,110 @@ fn remove_old_sessions(dir: &Path) {
     }
 }
 
-/// Quit when the page is closed (never while a figure is being made).
-fn watchdog(st: &State) {
-    loop {
-        std::thread::sleep(Duration::from_millis(500));
-        if st.busy.load(Ordering::SeqCst) > 0 {
-            continue;
-        }
-        let now = now_ms(st);
-        let bye = st.bye_at.load(Ordering::SeqCst);
-        let seen = st.seen.load(Ordering::SeqCst);
-        if (bye > 0 && now > bye)
-            || (!seen && now > 60_000)
-            || (seen && now - st.last_ping.load(Ordering::SeqCst) > 120_000)
-        {
-            break;
-        }
+/// Answer one request of the page.
+pub fn handle(st: &Arc<State>, req: Request) -> Response {
+    let (method, url, query) = (req.method.as_str(), req.path.as_str(), req.query.as_str());
+    let mut resp = match (method, url) {
+        ("GET", "/") => Response::new(200, "text/html; charset=utf-8", INDEX.as_bytes().to_vec()),
+        ("GET", "/api/version") => json_resp(200, json!({ "version": VERSION })),
+        ("POST", "/api/reset") => reset(st),
+        ("GET", "/api/history") => json_resp(200, history(st)),
+        ("GET", "/api/viewdata") => viewdata_response(st, query),
+        ("GET", "/api/view") => view_response(st, query),
+        ("POST", "/api/sequence") => sequence(st, &req.body),
+        ("POST", "/api/compare") => compare_start(st, &req.body, &req.content_type),
+        ("GET", u) if u.starts_with("/api/job/") => job(st, &u["/api/job/".len()..]),
+        ("GET", u) if u.starts_with("/runs/") => run_file(st, &u["/runs/".len()..]),
+        _ => Response::empty(404),
+    };
+    if resp.status == 404 && resp.body.is_empty() {
+        resp.content_type = "text/plain";
+    }
+    resp
+}
+
+/// State of a job: running or failed (from memory), or finished (from its folder, which also holds the options the
+/// page restores).
+fn job(st: &State, id: &str) -> Response {
+    let mine = valid_id(id) && st.dir().join(id).is_dir();
+    let mem = if mine {
+        st.jobs.lock().unwrap().get(id).cloned()
+    } else {
+        None
+    };
+    let disk = || {
+        let sj = std::fs::read_to_string(st.dir().join(id).join("summary.json")).ok()?;
+        let p = std::fs::read_to_string(st.dir().join(id).join("params.json")).unwrap_or_default();
+        Some(
+            json!({ "status": "done", "summary": serde_json::from_str::<Value>(&sj).ok()?,
+            "params": serde_json::from_str::<Value>(&p).unwrap_or(Value::Null) }),
+        )
+    };
+    let unfinished = mem.filter(|v| v["status"] != "done");
+    match unfinished.or_else(|| if mine { disk() } else { None }) {
+        Some(v) => json_resp(200, v),
+        None => err(404, "Unknown job."),
     }
 }
 
-/// Show the page in its own window. Returns false when the window could not be created; true when it was closed.
-#[cfg(all(feature = "window", any(windows, target_os = "macos")))]
-fn native_window(url: &str) -> bool {
-    use tao::dpi::LogicalSize;
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tao::window::WindowBuilder;
-    let event_loop = EventLoopBuilder::new().build();
-    let Ok(window) = WindowBuilder::new()
-        .with_title(format!("FoldShift {VERSION}"))
-        .with_inner_size(LogicalSize::new(1100.0, 850.0))
-        .build(&event_loop)
-    else {
-        return false;
+/// A file of a run, `<id>/<name>`.
+fn run_file(st: &State, rest: &str) -> Response {
+    let (id, name) = rest.split_once('/').unwrap_or(("", ""));
+    // plain file names only: no folders, no "..", and no drive letter (on Windows `join("C:x")` leaves the folder)
+    let plain = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+    if !valid_id(id) || name.is_empty() || !plain || name.starts_with('.') {
+        return Response::empty(404);
+    }
+    match std::fs::read(st.dir().join(id).join(name)) {
+        Ok(d) => Response::new(200, mime(name), d),
+        Err(_) => Response::empty(404),
+    }
+}
+
+/// A file the page asks to save: `{"url": "runs/<id>/overlay.jpeg", "name": "overlay.jpeg"}` (any GET address of
+/// the page) or `{"name": "settings.json", "text": "..."}`. Returns the suggested file name and the bytes.
+pub fn save_request(st: &Arc<State>, body: &[u8]) -> Result<(String, Vec<u8>), String> {
+    let d: Value = serde_json::from_slice(body).map_err(|_| "Bad request.".to_string())?;
+    let name = d["name"].as_str().unwrap_or("");
+    if let Some(t) = d["text"].as_str() {
+        return Ok((name.to_string(), t.as_bytes().to_vec()));
+    }
+    let url = d["url"]
+        .as_str()
+        .ok_or("Bad request.")?
+        .trim_start_matches('/');
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let r = handle(
+        st,
+        Request {
+            method: "GET".into(),
+            path: format!("/{path}"),
+            query: query.into(),
+            content_type: String::new(),
+            body: Vec::new(),
+        },
+    );
+    if r.status != 200 {
+        return Err("This file is no longer available.".into());
+    }
+    let name = r
+        .filename
+        .map(str::to_string)
+        .unwrap_or_else(|| name.to_string());
+    Ok((name, r.body))
+}
+
+/// The built-in example (BSCL2 reference and c.974dupG case) as inputs for `compare_files`.
+pub fn example_inputs() -> (Input, Input) {
+    let one = |data: &[u8], name: &str| Input {
+        data: data.to_vec(),
+        name: name.into(),
+        pae: None,
     };
-    let Ok(_webview) = wry::WebViewBuilder::new().with_url(url).build(&window) else {
-        return false;
-    };
-    event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *flow = ControlFlow::Exit;
-        }
-        let _ = &_webview;
-    });
+    (
+        one(EXAMPLE_REFERENCE, "BSCL2_reference.zip"),
+        one(EXAMPLE_CASE, "BSCL2_c.974dupG.zip"),
+    )
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compiles a Windows exe from Linux/WSL with cargo-xwin. Static C runtime: nothing to install.
+# Cross-compiles the Windows desktop app from Linux/WSL with cargo-xwin. The Visual C++ runtime is linked in by
+# tauri-build (staticVCRuntime), and WebView2 comes with Windows 10 and 11: nothing to install.
 # Usage: CARGO_TARGET_DIR=<local dir> scripts/build_windows.sh [x64] [arm64]   (default x64)
 # Writes dist/FoldShift_v<version>_windows_<arch>.exe; dist/ keeps only the current version.
 set -euo pipefail
@@ -15,8 +16,8 @@ for tag in "$@"; do
     *) echo "Unknown architecture: $tag (use x64 or arm64)" >&2; exit 1 ;;
   esac
   rustup target add "$target" >/dev/null 2>&1 || true
-  RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$root=/src --remap-path-prefix=$HOME=/home" \
-    cargo xwin build --release --target "$target" -p psplot
+  RUSTFLAGS="--remap-path-prefix=$root=/src --remap-path-prefix=$HOME=/home" \
+    cargo xwin build --release --target "$target" -p psplot_desktop
   out="dist/FoldShift_v${version}_windows_${tag}.exe"
   cp "${CARGO_TARGET_DIR:-target}/$target/release/FoldShift.exe" "$out"
   (cd dist && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")

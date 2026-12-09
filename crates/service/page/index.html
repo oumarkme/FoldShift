@@ -100,12 +100,18 @@ dialog{max-width:520px;border:1px solid var(--line);border-radius:8px;padding:16
 
 </main>
 <dialog id="info"><h4 id="infoTitle"></h4><div id="infoText"></div><div class="act"><button onclick="$('#info').close()">Close</button></div></dialog>
+<dialog id="ask"><p id="askText"></p><div class="act"><button class="sec" id="askNo">Cancel</button><button id="askYes">OK</button></div></dialog>
 <script>
 const $=s=>document.querySelector(s);
+/* own dialogs: a desktop window has no browser alert or confirm */
+function ask(text,yes){return new Promise(ok=>{const d=$('#ask');$('#askText').textContent=text;$('#askYes').textContent=yes||'OK';$('#askNo').hidden=!yes;
+  const end=v=>{d.onclose=null;d.close();ok(v)};$('#askYes').onclick=()=>end(true);$('#askNo').onclick=()=>end(false);d.onclose=()=>ok(false);d.showModal()})}
+const tell=text=>ask(text);
+/* links to other sites open in the computer's browser */
+document.addEventListener('click',e=>{const a=e.target.closest('a[href^="http"]');if(!a)return;e.preventDefault();
+  fetch('api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:a.href})})});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 fetch('api/version').then(r=>r.json()).then(j=>$('#ver').textContent='v'+j.version);
-setInterval(()=>fetch('api/ping',{method:'POST'}).catch(()=>{}),15000);fetch('api/ping',{method:'POST'});
-addEventListener('pagehide',()=>navigator.sendBeacon('api/bye'));
 /* main steps */
 let SEQ=null,HAVE=false,CUR=2;
 function go(n){CUR=n;document.querySelectorAll('.panel').forEach((p,i)=>p.classList.toggle('on',i+1===n));
@@ -142,7 +148,11 @@ document.addEventListener('click',e=>{const b=e.target.closest('.val');if(!b)ret
   $('#infoText').innerHTML=`<p><b>${!b.dataset.lim&&/^(rmsd|frac2|rshift)$/.test(b.dataset.k)?'Run this comparison again to check the value against its limit.':rule(b.dataset.lim)}</b>${b.dataset.bad?' This value is past the limit.':''}</p>${b.dataset.noise?`<p>This value is past the limit, but the other models of the reference alone differ by as much (up to ${b.dataset.k==='frac2'?(100*b.dataset.noise).toFixed(0)+'%':(+b.dataset.noise).toFixed(2)+' &Aring;'}), so it is gray: it cannot be told apart from the variation of one sequence. The idea of judging a mutant against the variation among structures of the same sequence comes from a study of experimental structures; applying it to AlphaFold models is our choice. ${SHA}</p>`:''}<p>${basis}</p><p class="hint">Red means: larger than the usual variation reported in the cited paper. It is not a statistical test or a statement about disease.</p>`;
   $('#info').showModal()});
 /* step 1 */
-const copyBtn=id=>`<button class="sec" onclick="navigator.clipboard.writeText(document.getElementById('${id}').textContent);this.textContent='Copied'">Copy</button>`;
+const copyBtn=id=>`<button class="sec" onclick="copyText(this,'${id}')">Copy</button>`;
+/* "Copied" only when the text is really on the clipboard; the old way as a fallback */
+async function copyText(b,id){const t=document.getElementById(id).textContent;let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(_){
+  const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{ok=document.execCommand('copy')}catch(_){}a.remove()}
+  b.textContent=ok?'Copied':'Copy failed: select the text and copy it'}
 /* when the ID cannot be looked up: why the user's own sequence is needed, and what to paste */
 const PASTE=`<div class="note"><b>Paste the sequence yourself.</b> Only the NCBI (NM_) and Ensembl (ENST) APIs are searched, and only what they provide now, so that no other sequence is used by mistake.
  For c. variants paste the transcript DNA from its start codon (ATG) to its end, so that c.1 is that A and a frameshift can read on; for p. variants a protein sequence is enough. <button type="button" class="sec" id="toPaste">Paste a sequence</button></div>`;
@@ -180,14 +190,16 @@ const FIELDS=['ch','fr','fo','plddt','cut','cap','pair','vw','mk','npl','ann','t
 const val=id=>{const e=$('#'+id);return e.type==='checkbox'?e.checked:e.value};
 const setVal=(id,v)=>{const e=$('#'+id);if(!e||v==null)return;if(e.type==='checkbox')e.checked=!!v;else e.value=v};
 const params=extra=>Object.assign({chains:val('ch'),fit_region:val('fr'),focus:val('fo'),min_plddt:val('plddt'),cutoff:val('cut'),cap:val('cap'),pairing:val('pair'),view:val('vw'),mark:val('mk'),annot:val('ann')?'1':'0',plddt:val('npl')?'0':'1',...VIEW},extra||{});
-function dl(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=name;a.click()}
+/* the app asks where to save: {url,name} for a file of a run, {name,text} for text made here */
+async function save(o){try{const j=await (await fetch('api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)})).json();if(j.error)tell(j.error)}catch(_){tell('The file could not be saved.')}}
+function dl(name,text){save({name,text})}
 $('#saveSet').onclick=()=>{const o={};FIELDS.forEach(k=>o[k]=val(k));o.view3d=VIEW;dl('psplot_settings.json',JSON.stringify(o,null,1))};
 $('#loadSet').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const o=JSON.parse(await f.text());FIELDS.forEach(k=>setVal(k,o[k]));if(o.view3d)VIEW={...HOME_VIEW,...o.view3d};refreshFiles();seqReady()}catch(_){$('#cmpErr').innerHTML='<div class="err">That is not a settings file.</div>'}};
 /* reset everything */
 $('#resetAll').onclick=async()=>{
-  if(!confirm('Delete all comparisons and results, clear the form, and start clean?'))return;
-  try{const r=await fetch('api/reset',{method:'POST'});if(!r.ok){const j=await r.json();alert(j.error||'Reset failed.');return}}
-  catch(_){alert('Reset failed.');return}
+  if(!await ask('Delete all comparisons and results, clear the form, and start clean?','Delete all'))return;
+  try{const r=await fetch('api/reset',{method:'POST'});if(!r.ok){const j=await r.json();tell(j.error||'Reset failed.');return}}
+  catch(_){tell('Reset failed.');return}
   history.replaceState(null,'',location.pathname);location.reload()};
 /* step 2: files */
 const isPae=f=>/\.(json|npy|npz|pkl)$/i.test(f.name);
@@ -250,6 +262,7 @@ $('#goCmp').onclick=()=>runAll();
 /* step 2: run */
 const post=fd=>fetch('api/compare',{method:'POST',body:fd}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);return j.job});
 const wait=(id,label)=>new Promise((ok,bad)=>{const t0=Date.now();const iv=setInterval(async()=>{const s=await (await fetch('api/job/'+id)).json();$('#cmpMsg').textContent=`${label} ${Math.round((Date.now()-t0)/1000)} s`;if(s.status==='done'){clearInterval(iv);ok(s.summary)}else if(s.status==='error'){clearInterval(iv);bad(new Error(s.error))}},150)});
+const mem=async f=>new File([await f.arrayBuffer()],f.name,{type:f.type});
 async function runAll(){
   if(RUNNING)return;
   $('#cmpErr').innerHTML='';const demo=isDemo(),rz=side('rz')[0],cz=demo?[null]:side('cz');
@@ -257,8 +270,9 @@ async function runAll(){
   RUNNING=true;$('#goCmp').disabled=true;$('#goCmp').textContent='Working...';const out=[];let refJob='';
   try{for(let i=0;i<cz.length;i++){
     const fd=new FormData();Object.entries(params()).forEach(([k,v])=>fd.append(k,v));
-    const put=(k,g)=>{fd.append(k+'_zip',g.s);fd.append(k+'_name',g.s.name);if(g.p)fd.append(k+'_pae',g.p)};
-    if(demo)fd.append('example','1');else{if(refJob)fd.append('ref_from',refJob);else put('ref',rz);put('case',cz[i])}
+    // read each file into memory first: WebView2 sends files read from disk without their content to the app
+    const put=async(k,g)=>{fd.append(k+'_zip',await mem(g.s));fd.append(k+'_name',g.s.name);if(g.p)fd.append(k+'_pae',await mem(g.p))};
+    if(demo)fd.append('example','1');else{if(refJob)fd.append('ref_from',refJob);else await put('ref',rz);await put('case',cz[i])}
     const id=await post(fd);if(!refJob)refJob=id;
     const S=await wait(id,`Case ${i+1} of ${cz.length}...`);out.push({id,S})}
   }catch(e){fail(e.message);if(!out.length)return}
@@ -296,8 +310,8 @@ function caseHtml(id,S,first){
   ${S.limits?.fraction_over_2a==null?'<p class="key">Run this comparison again to check the values against the limits.</p>':'<p class="key"><span><i></i>past the limit</span><span><i class="n"></i>past the limit, within reference spread</span><span>Click a value for its source</span></p>'}
   ${diffTable(S.changes)}
   <div class="subtabs"><button class="on" onclick="sub('${id}',0)">Figures</button><button onclick="sub('${id}',1)">Regions</button><button onclick="sub('${id}',2)">Rotate</button><button onclick="sub('${id}',3)">Residues</button><button onclick="sub('${id}',4)">Quality</button></div>
-  <div class="pane on"><label style="font-weight:400" title="Color the changed residues and write their HGVS names on the figures."><input type="checkbox" ${val('ann')?'checked':''} onchange="$('#ann').checked=this.checked;rerun('${id}',{})"> Annotate sequence changes on the figures</label><div class="figs">${figs.map(f=>`<figure><img src="runs/${id}/${f[0]}.jpeg" alt="${f[1]}"><figcaption>${f[1]}</figcaption><a href="runs/${id}/${f[0]}.jpeg" download="${f[0]}.jpeg"><button class="sec">Download JPEG</button></a></figure>`).join('')}</div>
-  <div class="act"><a href="runs/${id}/residue_distances.csv" download><button class="sec">Distance table (CSV)</button></a></div>
+  <div class="pane on"><label style="font-weight:400" title="Color the changed residues and write their HGVS names on the figures."><input type="checkbox" ${val('ann')?'checked':''} onchange="$('#ann').checked=this.checked;rerun('${id}',{})"> Annotate sequence changes on the figures</label><div class="figs">${figs.map(f=>`<figure><img src="runs/${id}/${f[0]}.jpeg" alt="${f[1]}"><figcaption>${f[1]}</figcaption><button class="sec" onclick="save({url:'runs/${id}/${f[0]}.jpeg',name:'${f[0]}.jpeg'})">Save JPEG</button></figure>`).join('')}</div>
+  <div class="act"><button class="sec" onclick="save({url:'runs/${id}/residue_distances.csv',name:'residue_distances.csv'})">Save distance table (CSV)</button></div>
   <details><summary>Summary</summary><ul>${S.plain.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></details></div>
   <div class="pane"><table><tr><th>Reference</th><th>Case</th><th>Residues</th><th>RMSD alone (&Aring;)</th><th>RMSD now (&Aring;)</th><th></th></tr>
   ${S.blocks.map(b=>`<tr><td>${b.ref_start}-${b.ref_end}</td><td>${b.case_start}-${b.case_end}</td><td>${b.n}</td><td>${val_(f2(b.rmsd_local_fit),'rmsd',L.rmsd,over(b.rmsd_local_fit,L.rmsd))}</td><td>${val_(f2(b.rmsd_global_fit),'rmsd',L.rmsd,over(b.rmsd_global_fit,L.rmsd))}</td><td><button class="sec" onclick="$('#fr').value='${b.ref_start}-${b.ref_end}';rerun('${id}',{fit_region:'${b.ref_start}-${b.ref_end}'})">Align on this</button></td></tr>`).join('')}</table>
@@ -306,7 +320,7 @@ function caseHtml(id,S,first){
   <button class="sec" title="The starting view" onclick="viewFace('${id}',0,0)">Front</button><button class="sec" title="Turned a quarter about the vertical axis" onclick="viewFace('${id}',-90,0)">Side</button><button class="sec" title="Seen from above" onclick="viewFace('${id}',0,-90)">Top</button>
   <button class="sec" title="Roll counterclockwise" aria-label="Roll counterclockwise" onclick="viewRoll('${id}',15)">&#8634;</button><button class="sec" title="Roll clockwise" aria-label="Roll clockwise" onclick="viewRoll('${id}',-15)">&#8635;</button>
   <button class="sec" title="Zoom in" aria-label="Zoom in" onclick="viewZoom('${id}',1.25)">+</button><button class="sec" title="Zoom out" aria-label="Zoom out" onclick="viewZoom('${id}',0.8)">&minus;</button><button class="sec" title="Starting view and zoom" onclick="viewReset('${id}')">Reset</button>
-  <button class="sec" title="Saves this view with the empty margins cut off" onclick="dlView('${id}')">Download JPEG</button><button class="sec" title="Redraws the structure figures from this view" onclick="rerun('${id}',{})">Use in figures</button></div>
+  <button class="sec" title="Saves this view with the empty margins cut off" onclick="dlView('${id}')">Save JPEG</button><button class="sec" title="Redraws the structure figures from this view" onclick="rerun('${id}',{})">Use in figures</button></div>
   <div class="hint" style="margin-bottom:8px">Drag to rotate. Hold Shift and drag around the middle to roll.</div>
   <div class="viewer" id="vw${id}"><img id="vi${id}" width="640" alt="structure"></div></div>
   <div class="pane">${S.marked&&S.marked.length?`<h4>Marked residues</h4><table><tr><th>Reference</th><th>Case</th><th>Moved (&Aring;)</th><th>lDDT</th><th>pLDDT ref / case</th><th></th></tr>${S.marked.map(m=>`<tr><td>${m.ref_aa}${m.ref_resi}</td><td>${m.case_aa?m.case_aa+m.case_resi:'-'}</td><td>${val_(f2(m.distance),'rshift',L.residue_shift,over(m.distance,L.residue_shift))}</td><td>${val_(f2(m.lddt_ca),'rlddt')}</td><td>${val_(m.ref_plddt.toFixed(0),'plddt')} / ${m.case_plddt==null?'-':val_(m.case_plddt.toFixed(0),'plddt')}</td><td>${esc(m.note)}</td></tr>`).join('')}</table>`:'<p class="hint">No residues marked (Options in step 2).</p>'}
@@ -397,7 +411,7 @@ function initViewer(id){
   const step=()=>{fast();clearTimeout(img._t);img._t=setTimeout(draw,150)};
   window['step_'+id]=step;
   sel.onchange=()=>{data=null;hide();draw()};window['draw_'+id]=draw}
-const dlView=id=>{location.href=`api/view?job=${id}&kind=${$('#vk'+id).value}&${viewQuery()}&dl=1`};
+const dlView=id=>save({url:`api/view?job=${id}&kind=${$('#vk'+id).value}&${viewQuery()}&dl=1`,name:'this_view.jpeg'});
 const viewZoom=(id,f)=>{VIEW.zoom=Math.max(1,Math.min(6,VIEW.zoom*f));window['step_'+id]()};
 const viewRoll=(id,deg)=>{orient(mat(turn([0,0,1],deg*RAD),toMatrix(VIEW)));window['step_'+id]()};
 const viewFace=(id,yaw,pitch)=>{VIEW={...VIEW,yaw,pitch,roll:0};window['step_'+id]()};

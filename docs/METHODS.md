@@ -85,16 +85,15 @@ viridis case. Categorical colors are Okabe-Ito colors and grays.
 
     cargo test --workspace --release      # uses the open data in test/data (included)
     cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
-    cargo run --release -p psplot         # --no-browser --port N for tests
-    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows x64 exe into dist/
-    cargo build --release -p psplot --features window       # optional native window (Windows, macOS); not tested yet
+    cargo run --release -p psplot_cli -- compare --example --out /tmp/example
+    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows desktop exe into dist/
 
 macOS (Apple Silicon) is built by `.github/workflows/release.yml` on a GitHub macOS runner (it cannot be cross-built from
 Linux).
 
 ## Independence and licenses
 
-All code is written for this project (MIT license, see `LICENSE`). The feature set was chosen by reading what PyMOL and
+All code is written for this project (GPL-3.0-or-later, see `LICENSE`). The feature set was chosen by reading what PyMOL and
 ChimeraX offer (superposition with pruning, per-residue distances, ribbon views). No source code, library, or script of
 either program is copied, linked, called, or shipped. The embedded font is DejaVu Sans, see `THIRD_PARTY_NOTICES.md`.
 

@@ -1,0 +1,15 @@
+[package]
+name = "psplot_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "FoldShift on the command line: AlphaFold Server inputs from a transcript and variants; structure comparison"
+
+[[bin]]
+name = "foldshift"
+path = "src/main.rs"
+
+[dependencies]
+psplot_service = { path = "../service" }
+serde_json = "1"

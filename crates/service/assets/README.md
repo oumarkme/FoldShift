@@ -9,7 +9,7 @@ used when the Sequences step gets no input.
 
 They are AlphaFold Server output, provided under the AlphaFold Server Output Terms of Use (`terms_of_use.md` in each
 zip; https://alphafoldserver.com/output-terms): non-commercial use only, and not for clinical use. They are not covered
-by the MIT license of this project.
+by the GPL-3.0-or-later license of this project.
 
 Modifications: each zip keeps only what the program reads. All five model files (only C-alpha atoms in models 1 to 4),
 the confidence summary and the predicted aligned error of model 0 (the best-ranked one), and the terms file. The MSA,

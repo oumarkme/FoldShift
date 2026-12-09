@@ -1,52 +1,119 @@
-# On a version tag (v*): build the two programs (Windows x64, macOS Apple Silicon) and the server image in parallel, then publish the release.
-# Format, lint, and tests are run before tagging, not here.
+# Builds the desktop app (Windows x64, Windows ARM64, macOS Apple Silicon) and the Linux command-line program, and
+# runs the app's self-test in a real window on each desktop platform.
+# On a push to main (except docs-only changes) or by hand: builds and tests only (files under the run's Artifacts).
+# On a version tag (v*): also publishes the release. Format, lint, and the full tests are run before tagging.
 name: release
-on: {push: {tags: ["v*"]}}
-permissions: {contents: write, packages: write}
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", "_config.yml", "_includes/**"]
+  workflow_dispatch:
+permissions: {contents: write}
+env:
+  TAURI_CLI: "@tauri-apps/cli@2.13.0"
 jobs:
-  build:
+  desktop:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - {os: windows-latest, target: x86_64-pc-windows-msvc, name: windows_x64, ext: .exe}
-          - {os: macos-latest, target: aarch64-apple-darwin, name: macos_arm64, ext: ""}
+          - {os: windows-latest, target: x86_64-pc-windows-msvc, name: windows_x64}
+          - {os: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows_arm64}
+          - {os: macos-latest, target: aarch64-apple-darwin, name: macos_arm64}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} -p psplot
-        env: {RUSTFLAGS: "${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}"}
+      - name: Install rustup if the image has none
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $arch = if ("${{ matrix.target }}" -like "aarch64*") { "aarch64" } else { "x86_64" }
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
+            .\rustup-init.exe -y --default-toolchain none --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      # with no argument, rustup installs the version pinned in rust-toolchain.toml
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      # Windows: one portable exe (the page and the Visual C++ runtime are inside; WebView2 comes with Windows)
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --target ${{ matrix.target }} -p psplot_desktop
+      # macOS: an app bundle, signed ad hoc (Apple Silicon runs only signed code)
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        working-directory: crates/desktop
+        run: npx --yes ${{ env.TAURI_CLI }} build --bundles app --target ${{ matrix.target }} -- --locked
+      - name: Self-test in a real window (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FOLDSHIFT_SELFTEST = "$pwd\report.json"; $env:PSPLOT_HOME = "$pwd\home"
+          $p = Start-Process "target\${{ matrix.target }}\release\FoldShift.exe" -PassThru
+          if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force; throw "self-test timed out" }
+          Get-Content report.json
+          if (-not (Get-Content report.json | ConvertFrom-Json).ok) { throw "self-test failed" }
+      # files chosen from disk (not from memory, as in the self-test) must reach the app whole
+      - name: Compare files chosen from disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory disk | Out-Null
+          ./crates/desktop/tests/disk_upload.ps1 "target\${{ matrix.target }}\release\FoldShift.exe" crates\service\assets\demo-bscl2_reference.zip crates\service\assets\demo-bscl2_case.zip "$pwd\disk"
+      - name: Self-test in a real window (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=target/${{ matrix.target }}/release/bundle/macos/FoldShift.app
+          codesign --verify --verbose "$app"
+          FOLDSHIFT_SELFTEST=$PWD/report.json PSPLOT_HOME=$PWD/home perl -e 'alarm 300; exec @ARGV' "$app/Contents/MacOS/FoldShift"
+          cat report.json
+          python3 -c 'import json,sys; sys.exit(0 if json.load(open("report.json"))["ok"] else 1)'
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir out
+          if [ "${{ runner.os }}" = macOS ]; then
+            (cd target/${{ matrix.target }}/release/bundle/macos && ditto -c -k --keepParent FoldShift.app "$GITHUB_WORKSPACE/out/FoldShift.app.zip")
+          else
+            cp target/${{ matrix.target }}/release/FoldShift.exe out/
+          fi
+          cp report.json out/selftest.json
       - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: target/${{ matrix.target }}/release/FoldShift${{ matrix.ext }}
-  image:
-    needs: [build]
+        with: {name: "${{ matrix.name }}", path: out/}
+  cli:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
-        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with: {context: ., push: true, tags: "${{ steps.meta.outputs.tags }}", labels: "${{ steps.meta.outputs.labels }}"}
-        env: {DOCKER_BUILD_RECORD_UPLOAD: "false"}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
+      # static program: runs on any Linux x64, whatever its C library
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p psplot_cli
+      - name: Test the program
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/foldshift
+          "$bin" --version
+          PSPLOT_HOME=$PWD/home "$bin" compare --example --out example
+          PSPLOT_HOME=$PWD/home "$bin" sequence --example > /dev/null
+          ls example
+          mkdir out && cp "$bin" out/
+      - uses: actions/upload-artifact@v4
+        with: {name: linux_x64, path: out/}
   release:
-    needs: [build, image]
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, cli]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: {path: artifacts, pattern: "*_*64"}
+        with: {path: artifacts}
       - name: Name the files with the version and publish
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
+          v=$GITHUB_REF_NAME
           mkdir out
-          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_${GITHUB_REF_NAME}_windows_x64.exe
-          cp artifacts/macos_arm64/FoldShift out/FoldShift_${GITHUB_REF_NAME}_macos_arm64
-          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "FoldShift $GITHUB_REF_NAME" --generate-notes
+          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_${v}_windows_x64.exe
+          cp artifacts/windows_arm64/FoldShift.exe out/FoldShift_${v}_windows_arm64.exe
+          cp artifacts/macos_arm64/FoldShift.app.zip out/FoldShift_${v}_macos_arm64.zip
+          cp artifacts/linux_x64/foldshift out/foldshift_${v}_linux_x64
+          chmod +x out/foldshift_${v}_linux_x64
+          gh release create "$v" out/* --repo "$GITHUB_REPOSITORY" --title "FoldShift $v" --generate-notes
