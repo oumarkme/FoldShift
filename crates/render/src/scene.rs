@@ -177,8 +177,8 @@ pub struct Camera {
 pub fn camera(c: &Comparison, width: usize, st: &Style) -> Camera {
     let (mut axes, center, pts) = base_view(c, st);
     if st.yaw != 0.0 || st.pitch != 0.0 {
-        let (sy, cy) = st.yaw.to_radians().sin_cos();
-        let (sp, cp) = st.pitch.to_radians().sin_cos();
+        let (sy, cy) = libm::sincosf(st.yaw.to_radians());
+        let (sp, cp) = libm::sincosf(st.pitch.to_radians());
         let (x, y, z) = (axes[0], axes[1], axes[2]);
         let x2 = add(mul(x, cy), mul(z, -sy));
         let z2 = add(mul(x, sy), mul(z, cy));
@@ -187,7 +187,7 @@ pub fn camera(c: &Comparison, width: usize, st: &Style) -> Camera {
         axes = [x2, y2, z3];
     }
     if st.roll != 0.0 {
-        let (s, c) = st.roll.to_radians().sin_cos();
+        let (s, c) = libm::sincosf(st.roll.to_radians());
         let (x, y) = (axes[0], axes[1]);
         axes[0] = add(mul(x, c), mul(y, -s));
         axes[1] = add(mul(x, s), mul(y, c));

@@ -6,11 +6,11 @@
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS%20ARM64%20%7C%20Linux%20CLI-555555)](https://github.com/oumarkme/FoldShift/releases)
 [![Build](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml/badge.svg)](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml)
 
-**See what a variant does to a predicted protein structure.** Version 1.0.0 · GPL-3.0-or-later · Status: stable. We tested the Windows x64 app by hand; the Windows ARM64 and macOS builds are checked by an automatic self-test in a real window.
+**See what a variant does to a predicted protein structure.** Version 1.0.0 · GPL-3.0-or-later · Status: stable. Before each release, every platform must give byte-identical results on the test data; the Windows x64 app was also tested by hand.
 
 FoldShift compares two predicted structures of the same protein, a reference and a case (for example a patient variant). It lines them up, measures how far each residue moved, and draws four figures ready for a paper (88 mm wide, 300 dpi JPEG). It also prepares the reference and case protein sequences you paste into AlphaFold Server. It never predicts structures itself.
 
-FoldShift is for clinical geneticists and biologists who need a quick answer without installing Python, PyMOL, or ChimeraX. On Windows and macOS it is a desktop app in its own window: no installation, no account, no command line. On Linux it is a command-line program with the same results.
+FoldShift is for clinical geneticists and biologists who need a quick answer without installing Python, PyMOL, or ChimeraX. On Windows and macOS it is one program of about 3 MB whose page opens in your web browser: no installation, no account, no command line. On Linux it is a command-line program with the same results.
 
 ## Download
 
@@ -27,8 +27,8 @@ Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/
 
 ## Get started
 
-1. **Download** the program for your computer from the [table above](#download): one `.exe` file of about 8 MB for Windows, or a zip with `FoldShift.app` for Mac. Windows 11 and most Windows 10 computers already include the Microsoft Edge WebView2 Runtime that draws the window. If it is missing, FoldShift says so and names the download.
-2. **Start it.**
+1. **Download** the program for your computer from the [table above](#download): one `.exe` file of about 3 MB for Windows, or a zip with `FoldShift.app` for Mac.
+2. **Start it.** Your web browser then opens the FoldShift page.
    - Windows: double-click the exe. SmartScreen may warn on first start because the program is unsigned; choose "More info", then "Run anyway".
    - macOS: the app is not notarized by Apple, so macOS blocks the first start, and you must allow it once in System Settings. Since macOS 15 (Sequoia), Control-click → Open no longer skips this check.
      1. Unzip the download and move `FoldShift.app` to Applications.
@@ -38,7 +38,7 @@ Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/
 3. **Try the built-in example.** On the **Sequences** tab, type nothing and press **Get sequences**. On the **Compare** tab, choose no file and press **Compare**. Your own files go in the two boxes.
 
    The example compares human BSCL2 (NM_001122955.4) with its variant c.974dupG, p.(Ile326HisfsTer12), a frameshift that replaces residues 326-462 with 11 new ones. Over the 335 paired residues, the root-mean-square deviation (RMSD) is 17.29 Å and 36% of residues moved more than 2 Å. Read these with care: the reference's own models already differ by up to 12.50 Å and 83%, because large parts are predicted with low confidence.
-4. **Close the window** to quit. If a comparison is still being drawn, FoldShift asks first (on macOS, Cmd+Q quits without asking). Your comparison history is deleted when the program closes.
+4. **Close the browser tab** to quit. FoldShift stops a few seconds later, or after the comparison that is still being drawn. Your comparison history is deleted when the program closes.
 
 ## The four steps
 
@@ -90,7 +90,7 @@ The page has four tabs. Work from left to right. **Reset all** (top right) delet
 - Start loss (`c.1A>G`) assumes translation starts at the first downstream in-frame Met. Check this for your gene.
 - Internet: only the transcript lookup needs it (National Center for Biotechnology Information, NCBI, E-utilities first, the NCBI Datasets API if it is slow or fails; Ensembl REST for `ENST` IDs). Comparison works offline.
 - Where files go: `%LOCALAPPDATA%\FoldShift` (Windows), `~/Library/Application Support/FoldShift` (macOS), `~/.local/share/FoldShift` (Linux). Set `PSPLOT_HOME` to change it.
-- The app opens no network port: the page talks to the program inside the app.
+- The page talks to the program through a port on this computer only (127.0.0.1). Other computers cannot reach it, and the program answers no other website open in the browser.
 - Speed: FoldShift uses at most half of the computer's processor threads, so other programs stay responsive. A full comparison with four figures takes about 0.5 s with 8 threads and 1 s with 2 threads (hemoglobin test data, Linux, 2026-12-09).
 
 ## Command line (Linux)
@@ -119,10 +119,11 @@ All code is written for this project. We chose the features by reading what PyMO
     cargo test --workspace --release      # uses the open data in test/data
     cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
     cargo run --release -p psplot_cli -- compare --example --out /tmp/example
-    cargo run --release -p psplot_service --example serve -- 8770   # the page over HTTP, for browser tests
-    CARGO_TARGET_DIR=<local dir> scripts/build_windows.sh            # Windows exe into dist/
+    cargo run --release -p psplot_app -- --no-browser --port 8770   # the app, without opening a browser
+    scripts/check_outputs.sh <FoldShift app> <new folder>           # every output of fixed test runs
+    CARGO_TARGET_DIR=<local dir> scripts/build_windows.sh           # Windows exe into dist/
 
-Five crates: `core` (sequences, comparison), `render` (figures), `service` (every action of the page), and two programs on top of them, `desktop` (Tauri window, Windows and macOS) and `cli` (`foldshift`). The Rust toolchain is pinned in `rust-toolchain.toml`. The CI (`.github/workflows/release.yml`) builds Windows x64, Windows ARM64, macOS Apple Silicon, and the Linux command line. It also runs a self-test of the app in a real window on each desktop platform. Other platforms are in [docs/BUILD.md](docs/BUILD.md). Report bugs or ask questions in the project's issue tracker.
+Five crates: `core` (sequences, comparison), `render` (figures), `service` (every action of the page), and two programs on top of them, `app` (`FoldShift`: a local server for the page, Windows and macOS) and `cli` (`foldshift`). The Rust toolchain is pinned in `rust-toolchain.toml`. On a version tag, the CI (`.github/workflows/release.yml`) builds Windows x64, Windows ARM64, macOS Apple Silicon, and the Linux command line, and publishes them only if all four give byte-identical results on the test data. Other platforms are in [docs/BUILD.md](docs/BUILD.md). Report bugs or ask questions in the project's issue tracker.
 
 ## Citation
 

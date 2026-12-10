@@ -1,0 +1,18 @@
+[package]
+name = "psplot_app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "FoldShift app (Windows, macOS): a local server on 127.0.0.1 whose page opens in the browser"
+default-run = "FoldShift"
+
+[[bin]]
+name = "FoldShift"
+path = "src/main.rs"
+
+[dependencies]
+psplot_service = { path = "../service" }
+tiny_http = "0.12"
+# opens the page in the computer's browser
+open = "5"

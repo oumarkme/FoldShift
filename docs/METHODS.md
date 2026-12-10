@@ -86,7 +86,7 @@ viridis case. Categorical colors are Okabe-Ito colors and grays.
     cargo test --workspace --release      # uses the open data in test/data (included)
     cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
     cargo run --release -p psplot_cli -- compare --example --out /tmp/example
-    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows desktop exe into dist/
+    CARGO_TARGET_DIR=/tmp/target scripts/build_windows.sh   # Windows exe into dist/
 
 macOS (Apple Silicon) is built by `.github/workflows/release.yml` on a GitHub macOS runner (it cannot be cross-built from
 Linux).

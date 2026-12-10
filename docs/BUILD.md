@@ -4,14 +4,15 @@ title: Build from source
 
 # Build FoldShift yourself
 
-The [Releases page](https://github.com/oumarkme/FoldShift/releases) offers the desktop app for Windows x64, Windows
+The [Releases page](https://github.com/oumarkme/FoldShift/releases) offers the app for Windows x64, Windows
 ARM64, and macOS Apple Silicon, and the command-line program `foldshift` for Linux x64. For any other computer, such as
 an Intel Mac or Linux ARM64, build it from the source code. Only the released targets are built and tested by
 continuous integration (CI).
 
 There are two programs:
 
-- `FoldShift`, the desktop app (crate `psplot_desktop`, built with [Tauri](https://tauri.app)): Windows and macOS only.
+- `FoldShift`, the app (crate `psplot_app`): a local server on 127.0.0.1 whose page opens in the web browser. It builds
+  on any system; releases offer it for Windows and macOS.
 - `foldshift`, the command line (crate `psplot_cli`): any system with Rust, including Linux.
 
 ## 1. What you need
@@ -30,34 +31,29 @@ There are two programs:
 
     git clone https://github.com/oumarkme/FoldShift.git
     cd FoldShift
-    cargo build --release --locked -p psplot_cli         # command line: target/release/foldshift
-    cargo build --release --locked -p psplot_desktop     # desktop app (Windows, macOS): target/release/FoldShift
+    cargo build --release --locked -p psplot_cli    # command line: target/release/foldshift
+    cargo build --release --locked -p psplot_app    # app: target/release/FoldShift
 
-On Windows, `target\release\FoldShift.exe` is the whole app: copy it anywhere and start it. The Visual C++ runtime is
-built in.
-
-On macOS, a double-clickable app needs a bundle. With [Node.js](https://nodejs.org) installed:
-
-    cd crates/desktop
-    npx @tauri-apps/cli@2.13.0 build --bundles app
-
-The app is `target/release/bundle/macos/FoldShift.app`, signed ad hoc.
+The app is one file: copy it anywhere and start it. On Windows, build it with
+`RUSTFLAGS="-C target-feature=+crt-static"` so that the Visual C++ runtime is built in. On macOS, the release wraps it
+in `FoldShift.app` (see the Package step in `.github/workflows/release.yml`); the plain file also works when started
+from Terminal.
 
 ## 3. Build for another platform
 
 Add the target, then name it in the build. The linker for that target must be installed.
 
-| Platform | Target | Program | Build on |
-|---|---|---|---|
-| Windows x64 | `x86_64-pc-windows-msvc` | both | Windows, or Linux with cargo-xwin |
-| Windows ARM64 | `aarch64-pc-windows-msvc` | both | Windows, or Linux with cargo-xwin |
-| macOS Apple Silicon | `aarch64-apple-darwin` | both | macOS |
-| macOS Intel | `x86_64-apple-darwin` | both | macOS |
-| Linux x64 | `x86_64-unknown-linux-musl` | `foldshift` | Linux (with `musl-tools`) |
-| Linux ARM64 | `aarch64-unknown-linux-gnu` | `foldshift` | Linux ARM64 |
+| Platform | Target | Build on |
+|---|---|---|
+| Windows x64 | `x86_64-pc-windows-msvc` | Windows, or Linux with cargo-xwin |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | Windows, or Linux with cargo-xwin |
+| macOS Apple Silicon | `aarch64-apple-darwin` | macOS |
+| macOS Intel | `x86_64-apple-darwin` | macOS |
+| Linux x64 | `x86_64-unknown-linux-musl` | Linux (with `musl-tools`) |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` | Linux ARM64 |
 
     rustup target add x86_64-apple-darwin
-    cargo build --release --locked --target x86_64-apple-darwin -p psplot_cli
+    cargo build --release --locked --target x86_64-apple-darwin -p psplot_app
 
 The program is then in `target/<target>/release/`.
 
@@ -75,13 +71,15 @@ The exe files are written to `dist/`.
 
     cargo test --workspace --release --locked
 
-The tests use the open data in `test/data` and need no internet connection. On Linux the desktop crate builds only a
-stub, so no GTK or WebKit is needed.
+The tests use the open data in `test/data` and need no internet connection.
 
-The desktop app tests itself in a real window: start it with `FOLDSHIFT_SELFTEST` set to a file name, and it loads
-the page, uploads the built-in example, compares it, checks the figures, writes a report to that file, and quits.
+`scripts/check_outputs.sh` runs fixed comparisons through a built app and keeps every output. Two builds give the
+same results when `diff -r` of their output folders shows nothing; the release CI requires this for all four platforms,
+with Linux as the reference.
 
-    FOLDSHIFT_SELFTEST=report.json FoldShift.app/Contents/MacOS/FoldShift    # macOS
-    $env:FOLDSHIFT_SELFTEST="$pwd\report.json"; .\FoldShift.exe              # Windows PowerShell
+    scripts/check_outputs.sh target/release/FoldShift /tmp/outputs-new
 
-The report lists each check; `"ok": true` means all passed.
+On Windows, `crates/app/tests/page_test.ps1` tests the page of a built exe in Microsoft Edge (files chosen from disk,
+Compare, figures, Reset, quitting when the page closes):
+
+    powershell -File crates\app\tests\page_test.ps1 FoldShift.exe <reference zip> <case zip> <empty folder>

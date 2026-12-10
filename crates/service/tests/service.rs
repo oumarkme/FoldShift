@@ -1,6 +1,6 @@
 //! The page's requests through `handle`, as the desktop app sends them.
 
-use psplot_service::{handle, save_request, sequences, Request, State};
+use psplot_service::{handle, sequences, Request, State};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,35 +76,17 @@ fn example_run_then_save_its_figure() {
     }
     assert_eq!(s["status"], "done", "{s}");
     assert_eq!(s["params"]["example"], "1");
-    // a figure of the run is saved under its own name, with the bytes of the file
-    let (name, data) = save_request(
-        &st,
-        json!({ "url": format!("runs/{id}/overlay.jpeg"), "name": "overlay.jpeg" })
-            .to_string()
-            .as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(name, "overlay.jpeg");
+    // the figures of the run can be fetched, and a view picture carries its file name
+    let r = get(&st, &format!("/runs/{id}/overlay.jpeg"));
+    assert_eq!(r.status, 200);
     assert_eq!(
-        data,
+        r.body,
         std::fs::read(st.runs.join(&id).join("overlay.jpeg")).unwrap()
     );
-    // a view picture takes the name the service gives it
-    let (name, data) = save_request(
-        &st,
-        json!({ "url": format!("api/view?job={id}&kind=distance&dl=1"), "name": "x.jpeg" })
-            .to_string()
-            .as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(name, "distance_map_this_view.jpeg");
-    assert_eq!(&data[..2], &[0xff, 0xd8]);
-    assert!(save_request(&st, br#"{"url":"runs/0123456789/none.jpeg"}"#).is_err());
-    let (name, data) = save_request(&st, br#"{"name":"s.json","text":"{}"}"#).unwrap();
-    assert_eq!(
-        (name.as_str(), data.as_slice()),
-        ("s.json", b"{}".as_slice())
-    );
+    let r = get(&st, &format!("/api/view?job={id}&kind=distance&dl=1"));
+    assert_eq!(r.filename, Some("distance_map_this_view.jpeg"));
+    assert_eq!(&r.body[..2], &[0xff, 0xd8]);
+    assert_eq!(get(&st, "/runs/0123456789/none.jpeg").status, 404);
     std::fs::remove_dir_all(&h).unwrap();
 }
 

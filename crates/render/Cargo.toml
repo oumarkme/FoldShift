@@ -10,3 +10,5 @@ description = "Software renderer: ribbon cartoons with soft shading and outlines
 psplot_core = { path = "../core" }
 ab_glyph = "0.2"
 jpeg-encoder = "0.6"
+# pure-Rust math (port of musl): sin, cos, pow, log10, and cbrt give the same bits on every platform
+libm = "0.2"

@@ -1,119 +1,96 @@
-# Builds the desktop app (Windows x64, Windows ARM64, macOS Apple Silicon) and the Linux command-line program, and
-# runs the app's self-test in a real window on each desktop platform.
-# On a push to main (except docs-only changes) or by hand: builds and tests only (files under the run's Artifacts).
-# On a version tag (v*): also publishes the release. Format, lint, and the full tests are run before tagging.
+# Only what a release needs: build the four programs, check that every platform gives byte-identical results, and
+# (on a version tag v*) publish them. Format, lint, tests, and the page test run before tagging (docs/BUILD.md).
+# Run by hand (Actions > release > Run workflow) for a dry run without publishing.
 name: release
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-    paths-ignore: ["**.md", "docs/**", "_config.yml", "_includes/**"]
+  push: {tags: ["v*"]}
   workflow_dispatch:
 permissions: {contents: write}
-env:
-  TAURI_CLI: "@tauri-apps/cli@2.13.0"
 jobs:
-  desktop:
+  build:
     strategy:
-      fail-fast: false
       matrix:
         include:
           - {os: windows-latest, target: x86_64-pc-windows-msvc, name: windows_x64}
           - {os: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows_arm64}
           - {os: macos-latest, target: aarch64-apple-darwin, name: macos_arm64}
+          - {os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux_x64}
     runs-on: ${{ matrix.os }}
+    defaults: {run: {shell: bash}}
+    env:
+      T: ${{ matrix.target }}
+      # Windows: the Visual C++ runtime inside the exe, so it needs nothing installed
+      RUSTFLAGS: ${{ startsWith(matrix.os, 'windows') && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install rustup if the image has none
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Rust (the version in rust-toolchain.toml)
         run: |
-          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
-            $arch = if ("${{ matrix.target }}" -like "aarch64*") { "aarch64" } else { "x86_64" }
-            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
-            .\rustup-init.exe -y --default-toolchain none --profile minimal
-            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          }
-      # with no argument, rustup installs the version pinned in rust-toolchain.toml
-      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
-      # Windows: one portable exe (the page and the Visual C++ runtime are inside; WebView2 comes with Windows)
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
-        run: cargo build --release --locked --target ${{ matrix.target }} -p psplot_desktop
-      # macOS: an app bundle, signed ad hoc (Apple Silicon runs only signed code)
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        working-directory: crates/desktop
-        run: npx --yes ${{ env.TAURI_CLI }} build --bundles app --target ${{ matrix.target }} -- --locked
-      - name: Self-test in a real window (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:FOLDSHIFT_SELFTEST = "$pwd\report.json"; $env:PSPLOT_HOME = "$pwd\home"
-          $p = Start-Process "target\${{ matrix.target }}\release\FoldShift.exe" -PassThru
-          if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force; throw "self-test timed out" }
-          Get-Content report.json
-          if (-not (Get-Content report.json | ConvertFrom-Json).ok) { throw "self-test failed" }
-      # files chosen from disk (not from memory, as in the self-test) must reach the app whole
-      - name: Compare files chosen from disk (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory disk | Out-Null
-          ./crates/desktop/tests/disk_upload.ps1 "target\${{ matrix.target }}\release\FoldShift.exe" crates\service\assets\demo-bscl2_reference.zip crates\service\assets\demo-bscl2_case.zip "$pwd\disk"
-      - name: Self-test in a real window (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app=target/${{ matrix.target }}/release/bundle/macos/FoldShift.app
-          codesign --verify --verbose "$app"
-          FOLDSHIFT_SELFTEST=$PWD/report.json PSPLOT_HOME=$PWD/home perl -e 'alarm 300; exec @ARGV' "$app/Contents/MacOS/FoldShift"
-          cat report.json
-          python3 -c 'import json,sys; sys.exit(0 if json.load(open("report.json"))["ok"] else 1)'
-      - name: Collect
-        shell: bash
-        run: |
-          mkdir out
-          if [ "${{ runner.os }}" = macOS ]; then
-            (cd target/${{ matrix.target }}/release/bundle/macos && ditto -c -k --keepParent FoldShift.app "$GITHUB_WORKSPACE/out/FoldShift.app.zip")
-          else
-            cp target/${{ matrix.target }}/release/FoldShift.exe out/
+          if ! command -v rustup >/dev/null; then
+            curl -sSfL -o rustup-init.exe "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe"
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            echo "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"
           fi
-          cp report.json out/selftest.json
-      - uses: actions/upload-artifact@v4
-        with: {name: "${{ matrix.name }}", path: out/}
-  cli:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
-      # static program: runs on any Linux x64, whatever its C library
-      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p psplot_cli
-      - name: Test the program
+          rustup toolchain install && rustup target add "$T"
+      # static Linux programs; the command line needs a C compiler for its TLS library
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools >/dev/null
+      - name: Build
+        run: cargo build --release --locked --target "$T" -p psplot_app ${{ runner.os == 'Linux' && '-p psplot_cli' || '' }}
+      - name: Run the checks
+        run: scripts/check_outputs.sh "target/$T/release/FoldShift" outputs
+      - name: Package
         run: |
-          bin=target/x86_64-unknown-linux-musl/release/foldshift
-          "$bin" --version
-          PSPLOT_HOME=$PWD/home "$bin" compare --example --out example
-          PSPLOT_HOME=$PWD/home "$bin" sequence --example > /dev/null
-          ls example
-          mkdir out && cp "$bin" out/
+          mkdir dist
+          case $RUNNER_OS in
+            Windows) cp "target/$T/release/FoldShift.exe" dist/ ;;
+            Linux) cp "target/$T/release/foldshift" dist/ ;;
+            macOS)
+              # an app bundle: double-click starts it without a Terminal window; signed ad hoc (Apple Silicon runs
+              # only signed code); no Dock icon, as the page in the browser is the window
+              app=dist/FoldShift.app; v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+              mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+              cp "target/$T/release/FoldShift" "$app/Contents/MacOS/"
+              cp crates/app/macos/icon.icns "$app/Contents/Resources/"
+              cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>FoldShift</string>
+            <key>CFBundleIdentifier</key><string>io.github.oumarkme.foldshift</string>
+            <key>CFBundleName</key><string>FoldShift</string>
+            <key>CFBundleIconFile</key><string>icon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$v</string>
+            <key>CFBundleVersion</key><string>$v</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSUIElement</key><true/>
+          </dict></plist>
+          PLIST
+              codesign --force --sign - "$app" && codesign --verify "$app"
+              (cd dist && ditto -c -k --keepParent FoldShift.app FoldShift.app.zip && rm -r FoldShift.app) ;;
+          esac
       - uses: actions/upload-artifact@v4
-        with: {name: linux_x64, path: out/}
+        with: {name: "${{ matrix.name }}", path: "dist/\noutputs/"}
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, cli]
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: {path: artifacts}
+        with: {path: a}
+      - name: Same results on every platform (byte for byte, Linux as the reference)
+        run: |
+          fail=0
+          for p in windows_x64 windows_arm64 macos_arm64; do
+            if diff -r a/linux_x64/outputs "a/$p/outputs"; then echo "$p: identical"; else echo "$p: DIFFERENT"; fail=1; fi
+          done
+          exit $fail
       - name: Name the files with the version and publish
+        if: startsWith(github.ref, 'refs/tags/v')
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          v=$GITHUB_REF_NAME
-          mkdir out
-          cp artifacts/windows_x64/FoldShift.exe out/FoldShift_${v}_windows_x64.exe
-          cp artifacts/windows_arm64/FoldShift.exe out/FoldShift_${v}_windows_arm64.exe
-          cp artifacts/macos_arm64/FoldShift.app.zip out/FoldShift_${v}_macos_arm64.zip
-          cp artifacts/linux_x64/foldshift out/foldshift_${v}_linux_x64
-          chmod +x out/foldshift_${v}_linux_x64
+          v=$GITHUB_REF_NAME; mkdir out
+          cp a/windows_x64/dist/FoldShift.exe "out/FoldShift_${v}_windows_x64.exe"
+          cp a/windows_arm64/dist/FoldShift.exe "out/FoldShift_${v}_windows_arm64.exe"
+          cp a/macos_arm64/dist/FoldShift.app.zip "out/FoldShift_${v}_macos_arm64.zip"
+          cp a/linux_x64/dist/foldshift "out/foldshift_${v}_linux_x64"
           gh release create "$v" out/* --repo "$GITHUB_REPOSITORY" --title "FoldShift $v" --generate-notes

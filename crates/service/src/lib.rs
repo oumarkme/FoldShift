@@ -1,5 +1,5 @@
 //! FoldShift service: every action of the page (sequences, comparisons, rotating view, history), independent of how
-//! requests arrive. The desktop app passes them in through its own URL scheme, the test server over HTTP.
+//! requests arrive. The app (crates/app) passes them in over HTTP on 127.0.0.1.
 
 use psplot_core::compare::{
     align_sequences, changes_between, compare, distance_table_csv, limits, marked_rows,
@@ -561,7 +561,10 @@ fn analyze(
     write(
         dir,
         "params.json",
-        serde_json::to_string(&raw).unwrap().as_bytes(),
+        // keys in a fixed order, so that the same run always gives the same file
+        serde_json::to_string(&raw.iter().collect::<std::collections::BTreeMap<_, _>>())
+            .unwrap()
+            .as_bytes(),
     )?;
     let plain = plain_summary(&cmp);
     // the table lists the typed residues and the changed ones (a long change by its first and last residue)
@@ -1098,39 +1101,6 @@ fn run_file(st: &State, rest: &str) -> Response {
         Ok(d) => Response::new(200, mime(name), d),
         Err(_) => Response::empty(404),
     }
-}
-
-/// A file the page asks to save: `{"url": "runs/<id>/overlay.jpeg", "name": "overlay.jpeg"}` (any GET address of
-/// the page) or `{"name": "settings.json", "text": "..."}`. Returns the suggested file name and the bytes.
-pub fn save_request(st: &Arc<State>, body: &[u8]) -> Result<(String, Vec<u8>), String> {
-    let d: Value = serde_json::from_slice(body).map_err(|_| "Bad request.".to_string())?;
-    let name = d["name"].as_str().unwrap_or("");
-    if let Some(t) = d["text"].as_str() {
-        return Ok((name.to_string(), t.as_bytes().to_vec()));
-    }
-    let url = d["url"]
-        .as_str()
-        .ok_or("Bad request.")?
-        .trim_start_matches('/');
-    let (path, query) = url.split_once('?').unwrap_or((url, ""));
-    let r = handle(
-        st,
-        Request {
-            method: "GET".into(),
-            path: format!("/{path}"),
-            query: query.into(),
-            content_type: String::new(),
-            body: Vec::new(),
-        },
-    );
-    if r.status != 200 {
-        return Err("This file is no longer available.".into());
-    }
-    let name = r
-        .filename
-        .map(str::to_string)
-        .unwrap_or_else(|| name.to_string());
-    Ok((name, r.body))
 }
 
 /// The built-in example (BSCL2 reference and c.974dupG case) as inputs for `compare_files`.

@@ -18,11 +18,10 @@ their results, `docs/img/foldshift_3_results.png`.
 ## Rust crates
 
 The programs statically link open-source Rust crates (for example `ureq`, `zip`, `serde`, `ab_glyph`, `jpeg-encoder`,
-and, in the desktop app, `tauri`, `wry`, `tao`, and `tauri-plugin-dialog`). `Cargo.lock` fixes the versions. Checked on
-2026-12-09 with `cargo tree --format "{p} | {l}"` for the desktop app on Windows x64, Windows ARM64, and macOS (255 packages): all are MIT,
-Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, or similar permissive licenses, except:
+`tiny_http`, and `libm`). `Cargo.lock` fixes the versions. Checked on 2026-12-09 with `cargo tree --format "{p} | {l}"`
+for both programs on all four released platforms (79 packages): all are MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, or
+similar permissive licenses, except:
 
-- `webpki-root-certs` (certificate data): CDLA-Permissive-2.0.
-- `cssparser`, `cssparser-macros`, `selectors`, `dtoa-short`, and `option-ext`: Mozilla Public License 2.0, used
-  unmodified through Tauri. Their source code is available at https://crates.io under the same names and versions as
-  in `Cargo.lock`; the license text is at https://mozilla.org/MPL/2.0/.
+- `webpki-roots` and `webpki-root-certs` (certificate data, Linux command line): CDLA-Permissive-2.0.
+- `jpeg-encoder`: MIT or Apache-2.0, and the Independent JPEG Group (IJG) license for parts derived from libjpeg. This
+  software is based in part on the work of the Independent JPEG Group.

@@ -166,7 +166,7 @@ pub fn blit(dst: &mut Image, src: &Image, x0: usize, y0: usize) {
 
 fn nice_step(range: f64, target: f64) -> f64 {
     let raw = range / target;
-    let mag = 10f64.powf(raw.log10().floor());
+    let mag = libm::pow(10.0, libm::log10(raw).floor());
     for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
         if raw <= m * mag {
             return m * mag;

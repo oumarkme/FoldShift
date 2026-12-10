@@ -1,5 +1,5 @@
 //! FoldShift on the command line (the Linux program; it also builds on Windows and macOS). Gives the same results as
-//! the desktop app: both call `psplot_service`.
+//! the app: both call `psplot_service`.
 
 use psplot_service::{compare_files, data_home, example_inputs, sequences, Input, VERSION};
 use serde_json::{json, Value};

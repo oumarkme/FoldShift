@@ -897,7 +897,7 @@ fn core(
             rmsd_global_fit: rmsd(&glob, &bp),
         });
     }
-    let d0 = 1.24 * ((rs.len().max(19) - 15) as f64).cbrt() - 1.8;
+    let d0 = 1.24 * libm::cbrt((rs.len().max(19) - 15) as f64) - 1.8;
     let tm = d
         .iter()
         .map(|x| 1.0 / (1.0 + (x / d0).powi(2)))

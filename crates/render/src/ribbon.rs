@@ -229,7 +229,7 @@ pub fn sweep(secs: &[Section], sides: usize, mut emit: impl FnMut([V3; 3], [V3; 
         (0..sides)
             .map(|k| {
                 let a = k as f32 / sides as f32 * std::f32::consts::TAU;
-                let (c, sn) = (a.cos(), a.sin());
+                let (sn, c) = libm::sincosf(a);
                 // ellipse with half axes width (along bin) and thick (along nrm)
                 let p = add(s.pos, add(mul(bin, s.width * c), mul(s.nrm, s.thick * sn)));
                 let n = norm(add(

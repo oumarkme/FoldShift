@@ -21,5 +21,3 @@ __pycache__/
 .pytest_cache/
 lecture/
 
-# Tauri build output
-crates/desktop/gen/

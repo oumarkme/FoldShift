@@ -397,7 +397,7 @@ impl Frame {
             .map(|i| {
                 let a = i as f32 * 2.399963; // golden angle
                 let r = rad * ((i as f32 + 1.0) / 12.0).sqrt();
-                (a.cos() * r, a.sin() * r)
+                (libm::cosf(a) * r, libm::sinf(a) * r)
             })
             .collect();
         let jump = 1.2 * scale; // depth jump (in pixels = scaled Angstrom) that counts as an edge
