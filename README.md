@@ -6,7 +6,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS%20ARM64%20%7C%20Linux%20CLI-555555)](https://github.com/oumarkme/FoldShift/releases)
 [![Build](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml/badge.svg)](https://github.com/oumarkme/FoldShift/actions/workflows/release.yml)
 
-**See what a variant does to a predicted protein structure.** Version 1.0.0 · GPL-3.0-or-later · Status: stable. Before each release, every platform must give byte-identical results on the test data; the Windows x64 app was also tested by hand.
+**See what a variant does to a predicted protein structure.** Version 1.0.0 · GPL-3.0-or-later · Status: stable. Before each release, every platform must give byte-identical results on the test data; the Windows x64 and Mac apps were also started by hand.
 
 FoldShift compares two predicted structures of the same protein, a reference and a case (for example a patient variant). It lines them up, measures how far each residue moved, and draws four figures ready for a paper (88 mm wide, 300 dpi JPEG). It also prepares the reference and case protein sequences you paste into AlphaFold Server. It never predicts structures itself.
 
@@ -33,8 +33,8 @@ Older versions are on the [Releases page](https://github.com/oumarkme/FoldShift/
    - macOS: the app is not notarized by Apple, so macOS blocks the first start, and you must allow it once in System Settings. Since macOS 15 (Sequoia), Control-click → Open no longer skips this check.
      1. Unzip the download and move `FoldShift.app` to Applications.
      2. Double-click FoldShift. macOS reports that it cannot verify the app; choose **Done** (not Move to Trash).
-     3. Open **System Settings → Privacy & Security** and scroll down to **Security**. Next to "FoldShift was blocked to protect your Mac", choose **Open Anyway** and confirm with your password or Touch ID.
-     4. Choose **Open Anyway** once more in the dialog that follows. Later starts open directly.
+     3. Open **System Settings → Privacy & Security** and scroll down to **Security**. Next to "FoldShift was blocked to protect your Mac", choose **Open Anyway**.
+     4. Choose **Open Anyway** once more in the dialog that follows, then enter your password (or use Touch ID). Later starts open directly.
 3. **Try the built-in example.** On the **Sequences** tab, type nothing and press **Get sequences**. On the **Compare** tab, choose no file and press **Compare**. Your own files go in the two boxes.
 
    The example compares human BSCL2 (NM_001122955.4) with its variant c.974dupG, p.(Ile326HisfsTer12), a frameshift that replaces residues 326-462 with 11 new ones. Over the 335 paired residues, the root-mean-square deviation (RMSD) is 17.29 Å and 36% of residues moved more than 2 Å. Read these with care: the reference's own models already differ by up to 12.50 Å and 83%, because large parts are predicted with low confidence.
